@@ -43,11 +43,9 @@ import java.util.Map;
 import java.util.Queue;
 
 /**
- * Featherweight accessibility service running in OnyxTV's own process (~0 extra RAM).
- * 1. Remaps Chromecast remote YouTube -> YouTube, Netflix -> Jellyfin,
- *    and the Assistant/Voice button -> Full Performance Reset (Force Stop + RAM clean).
- * 2. Covers Android TV's App Info -> Force Stop -> OK flow with a sleek Pure Onyx accessibility overlay
- *    so the process is visually seamless.
+ * AccessibilityService running in OnyxTV's process.
+ * Handles Chromecast remote button remaps and automates App Info -> Force Stop -> OK
+ * behind a fullscreen dark overlay when Refresh Performance is triggered.
  */
 public class RemoteButtonService extends AccessibilityService {
 

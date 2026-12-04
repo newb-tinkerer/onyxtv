@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# OnyxTV — Full One-Command Rollback Script
-# Re-enables all stock packages and restores default Android TV OS settings.
+# Re-enables all disabled packages and restores default Android TV OS settings.
 #
 # Usage:
-#   ./scripts/rollback.sh                 # uses default connected adb device
+#   ./scripts/rollback.sh
 #   ./scripts/rollback.sh 192.168.1.50:5555
 
 SERIAL="${1:-}"

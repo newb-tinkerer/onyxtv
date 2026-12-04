@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# OnyxTV — Boot-Safe Android TV / Google TV OS Optimizer
-# - Uses only reversible `pm disable-user --user 0` (never destructive uninstalls)
-# - Skips all Android 14 system_server-bound providers, APEX/Mainline modules,
-#   Bluetooth, TV Settings, Remote Services, and Google Cast receiver
-# - Refuses to disable stock launchers unless OnyxTV is already installed
+# OnyxTV OS optimizer for Android TV / Google TV
+# - Uses reversible `pm disable-user --user 0` (no destructive uninstalls)
+# - Skips critical Android 14 system providers, APEX modules, Bluetooth,
+#   TV Settings, remote services, and Google Cast
+# - Aborts if OnyxTV isn't installed yet so you never lose a Home launcher
 #
 # Usage:
-#   ./scripts/optimize.sh                 # uses default connected adb device
+#   ./scripts/optimize.sh
 #   ./scripts/optimize.sh 192.168.1.50:5555
 
 SERIAL="${1:-}"

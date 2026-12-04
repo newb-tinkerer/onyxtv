@@ -25,10 +25,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Apple tvOS-style smoked dark-glass app tile.
- * - Scales only cardContainer on focus so all app titles stay on one crisp baseline.
- * - Delicate glass specular rim + crisp focus border + tactile press-down feedback.
- * - Custom vector glyphs for Jellyfin, YouTube, and Settings.
+ * App tile view for the home dock.
+ * Scales only the card container on focus so titles stay aligned across the row.
  */
 public class AppCardView extends LinearLayout {
 

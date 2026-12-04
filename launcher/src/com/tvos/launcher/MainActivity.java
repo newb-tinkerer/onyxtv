@@ -64,11 +64,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * OnyxTV v2.0 — Pure Onyx minimalist launcher for Android TV / Google TV.
- * - Dithered onyx backdrop & baseline-aligned smoked-glass app tiles with running-app dots
- * - Live top-right telemetry HUD: CPU (cpuidle delta), RAM, and Storage with micro bars
- * - Focusable Performance Reset button, Bluetooth pill (-> Remotes & Accessories), & Wi-Fi button
- * - Architectural grid alignment with automatic overflow scrolling for 6+ apps
+ * OnyxTV v2.0 home activity.
+ * Displays clock, live CPU/RAM/disk stats, quick controls (refresh, Bluetooth, Wi-Fi),
+ * spotlight text, and the app dock / carousel.
  */
 public class MainActivity extends Activity {
 

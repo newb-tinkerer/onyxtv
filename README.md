@@ -2,14 +2,12 @@
 
 # OnyxTV
 
-**A ~40 KB, pure-onyx minimalist launcher & boot-safe OS optimizer for Android TV / Google TV.**
+A ~40 KB minimalist Android TV / Google TV launcher and a set of safe ADB debloat scripts.
 
-Zero ads. Zero recommendations. Zero Gradle. Zero third-party dependencies. No root required.
+No ads, no recommendations, no Gradle, no third-party libraries, no root.
 
-[![APK Size](https://img.shields.io/badge/APK_Size-~40_KB-111319?style=flat-square&logo=android&logoColor=white)](launcher/build.sh)
-[![Android TV](https://img.shields.io/badge/Android_TV-10_to_14-111319?style=flat-square)](launcher/AndroidManifest.xml)
-[![Dependencies](https://img.shields.io/badge/Dependencies-0_(Pure_Java)-111319?style=flat-square)](launcher/src/com/tvos/launcher)
-[![Root](https://img.shields.io/badge/Root-Not_Required-111319?style=flat-square)](scripts/optimize.sh)
+[![APK Size](https://img.shields.io/badge/APK-~40_KB-111319?style=flat-square&logo=android&logoColor=white)](launcher/build.sh)
+[![Android TV](https://img.shields.io/badge/Android_TV-10--14-111319?style=flat-square)](launcher/AndroidManifest.xml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-111319?style=flat-square)](LICENSE)
 
 <br/>
@@ -20,116 +18,113 @@ Zero ads. Zero recommendations. Zero Gradle. Zero third-party dependencies. No r
 
 ---
 
-## Why OnyxTV?
+## Why I built this
 
-Budget streaming devices like the **Chromecast with Google TV (HD / 4K)** ship with 1.5–2 GB of RAM and 4.4 GB of usable storage, yet the stock Google TV launcher burns hundreds of megabytes loading ads, recommendations, and background telemetry.
+My Chromecast with Google TV (HD) only has ~1.4 GB of usable RAM and 4.4 GB of storage. The stock Google TV home screen constantly reloads ads and recommendations in the background, making the whole box feel sluggish.
 
-**OnyxTV** replaces that clutter with a calm, dark-room **Pure Onyx** interface compiled directly with `aapt2`, `javac`, and `d8` into a **~40 KB APK**—paired with a 100% reversible, boot-safe OS optimization script.
+I wanted a dead-simple dark launcher that stays out of the way, shows basic system stats at a glance, and lets me kill background apps with one button press. Everything here is plain Java built directly with `aapt2`, `javac`, and `d8`, so the whole APK comes out to around **40 KB**.
 
 ---
 
-## Visual Feature Tour
+## What's included
 
-### 1. Live System Telemetry HUD & Quick Controls
+### System stats & top-bar controls
 
 <div align="center">
-  <img src="docs/screenshots/telemetry-hud.png" alt="OnyxTV Telemetry HUD Close-up" width="82%" />
+  <img src="docs/screenshots/telemetry-hud.png" alt="Telemetry HUD" width="80%" />
 </div>
 
 <br/>
 
-- **CPU (`cpuidle` kernel delta):** Reads `/sys/devices/system/cpu/cpu*/cpuidle/state*/time` across all cores for accurate, SELinux-safe CPU utilization on Android 10–14 without root.
-- **RAM & Disk:** Real-time used/total memory (`ActivityManager.MemoryInfo`) and internal storage (`StatFs`) with ultra-thin progress bars that stay calm monochrome white and shift to warm amber/coral only under heavy load.
-- **Bluetooth Pill (`ᛒ 1`):** Displays the live count of connected Bluetooth accessories (remotes, headphones, gamepads) updated instantly via ACL broadcast events, and opens **Remotes & Accessories** on click.
-- **Wi-Fi Indicator:** Crisp vector signal arcs (dimmed with diagonal slash when offline) that jump straight to **Network & Internet**.
+- **CPU:** Calculated from `/sys/devices/system/cpu/cpu*/cpuidle/state*/time` deltas across all cores (works on Android 14 without root, since `/proc/stat` is blocked by SELinux).
+- **RAM & Disk:** Live used/total readouts with thin usage bars.
+- **Bluetooth (`ᛒ 1`):** Shows how many Bluetooth devices are currently connected and opens **Remotes & Accessories** when clicked.
+- **Wi-Fi:** Shows connection state (slashed when offline) and opens **Network & Internet**.
 
 ---
 
-### 2. One-Button Seamless Performance Reset (`↻` & Remote Button)
+### One-button refresh & Force Stop (`↻` or Remote Assistant button)
 
 <div align="center">
-  <img src="docs/screenshots/refresh-demo.gif" alt="OnyxTV Performance Reset Demo" width="100%" />
-  <sub><em>Clicking ↻ (or pressing the Chromecast remote's black Google Assistant button from any app) clears background memory and force-stops active apps behind a smooth 60fps Pure Onyx overlay—zero flashing Settings screens, no reboot, no root.</em></sub>
+  <img src="docs/screenshots/refresh-demo.gif" alt="Refresh Performance Demo" width="100%" />
+  <sub><em>Pressing ↻ (or the black Google Assistant button on the Chromecast remote) clears background memory and force-stops running apps behind a dark overlay, then drops you back on the home screen.</em></sub>
 </div>
 
+On unrooted Android TV 14, third-party apps can't call `forceStopPackage()` directly. Instead, `RemoteButtonService` (an AccessibilityService running in the same process) opens each active app's App Info screen and taps **Force stop → OK** behind a fullscreen overlay so you don't have to watch Android Settings flash by.
+
 ---
 
-### 3. Smoked-Glass App Dock & Scrollable Carousel
+### App dock & scrollable carousel
 
 <div align="center">
-  <img src="docs/screenshots/dock-navigation.gif" alt="OnyxTV App Dock Navigation" width="100%" />
-  <sub><em>Stationary 4-app grid aligned pixel-perfectly to the page margins, with dithered onyx backdrop, beveled smoked-glass tiles, baseline-aligned labels, and macOS-style running-app indicator dots.</em></sub>
+  <img src="docs/screenshots/dock-navigation.gif" alt="App Dock Navigation" width="100%" />
+  <sub><em>Up to 5 apps sit in a stationary grid aligned with the page margins. A small white dot under an app name means it's currently active in memory.</em></sub>
 </div>
 
 <br/>
 
 <div align="center">
-  <img src="docs/screenshots/app-carousel.gif" alt="OnyxTV 6+ App Scrollable Carousel" width="100%" />
-  <sub><em>When 6 or more apps are installed, OnyxTV automatically switches to a smooth horizontal scrolling carousel with dynamic card sizing and spotlight transitions.</em></sub>
+  <img src="docs/screenshots/app-carousel.gif" alt="Scrollable Carousel" width="100%" />
+  <sub><em>Once 6 or more apps are installed, the dock switches to a horizontal scrolling row.</em></sub>
 </div>
 
 ---
 
-### 4. Contextual Top-Bar Focus & Controls
+### Top-bar focus states
 
 <table>
   <tr>
     <td width="50%" align="center">
       <img src="docs/screenshots/top-controls.png" alt="Refresh Performance Focus" width="100%" /><br/>
-      <sub><b>Refresh Performance</b> — Force stop apps &amp; clear background memory</sub>
+      <sub><b>Refresh Performance</b></sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/refresh-overlay.png" alt="Pure Onyx Refresh Overlay" width="100%" /><br/>
-      <sub><b>Pure Onyx Overlay</b> — Hides Android Settings while force-stopping</sub>
+      <img src="docs/screenshots/refresh-overlay.png" alt="Refresh Overlay" width="100%" /><br/>
+      <sub><b>Force-stop overlay</b></sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <img src="docs/screenshots/bluetooth-focus.png" alt="Bluetooth Focus" width="100%" /><br/>
-      <sub><b>Remotes &amp; Accessories</b> — Live connected device count &amp; pairing</sub>
+      <sub><b>Remotes &amp; Accessories</b></sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/wifi-focus.png" alt="Wi-Fi Focus" width="100%" /><br/>
-      <sub><b>Network &amp; Internet</b> — One-click Wi-Fi &amp; connection settings</sub>
+      <sub><b>Network &amp; Internet</b></sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## Quick Start
+## Setup
 
-### Prerequisites
-- **Android SDK** (`build-tools` + `platforms` + `adb` in your `PATH`) and **JDK 11+**
-- **ADB Debugging** (USB or Wireless Debugging) enabled on your Android TV / Chromecast
-- Device connected via `adb connect <TV_IP>:<PORT>`
+### Requirements
+- Android SDK (`build-tools`, `platforms`, `adb` in `PATH`) and JDK 11+
+- USB or Wireless ADB debugging enabled on your TV
+- Connected via `adb connect <TV_IP>:<PORT>`
 
-### 1. Build & Deploy OnyxTV (One Command)
+### 1. Build & install the launcher
 
 ```bash
 ./launcher/deploy.sh
 ```
 
-Or target a specific ADB device serial:
+If you have multiple ADB devices connected, pass the serial:
 
 ```bash
 ./launcher/deploy.sh 192.168.1.50:5555
 ```
 
-`deploy.sh` automatically:
-1. Compiles, dexes, aligns, and signs `launcher/build/onyxtv-launcher.apk` (~40 KB)
-2. Installs the APK to your TV
-3. Grants `BLUETOOTH_CONNECT` and `WRITE_SECURE_SETTINGS`
-4. Registers `OnyxTV` as the default Assistant shortcut target
-5. Enables `RemoteButtonService` and launches OnyxTV
+This builds `launcher/build/onyxtv-launcher.apk`, installs it, grants `BLUETOOTH_CONNECT` and `WRITE_SECURE_SETTINGS`, sets OnyxTV as the default Home & Assistant target, and enables `RemoteButtonService`.
 
-### 2. Apply Boot-Safe OS Optimizations *(Optional)*
+### 2. Optional: OS debloat script
 
 ```bash
 ./scripts/optimize.sh
 ```
 
-### 3. Revert Everything Anytime
+To undo everything and go back to stock:
 
 ```bash
 ./scripts/rollback.sh
@@ -137,59 +132,47 @@ Or target a specific ADB device serial:
 
 ---
 
-## Boot-Safe OS Optimizations
+## About `optimize.sh` (safety notes)
 
-`scripts/optimize.sh` only touches **OS-level** settings and is designed to **never brick a device**:
+I kept the OS script strictly to changes that won't soft-brick an Android TV 14 device:
 
-- **Mandatory Pre-Flight Guard:** Refuses to disable the stock launcher unless OnyxTV (`com.tvos.launcher`) is already installed.
-- **100% Reversible Disables:** Uses `pm disable-user --user 0` (never destructive `pm uninstall`), so every package can be re-enabled instantly with `./scripts/rollback.sh`.
-- **Zero Critical System Touches:** Never disables Android 14 `system_server`-bound providers, APEX/Mainline modules, Play Services, TV Settings, Bluetooth, Remote Service, or the Google Cast receiver (`mediashell`).
-- **OS Memory & Fluidity Tuning:** Enables `cached_apps_freezer`, caps `max_cached_processes=4`, trims animation scales (`0.25x` / `0.5x`), disables the system ambient screensaver, AOT-compiles OnyxTV (`-m speed`), and trims system caches.
+- Checks that OnyxTV is actually installed before touching the stock launcher.
+- Uses `pm disable-user --user 0` instead of uninstalling packages, so `rollback.sh` can re-enable everything cleanly.
+- Leaves Play Services, TV Settings, Bluetooth, remote services, Android 14 system providers, and Google Cast (`mediashell`) alone.
+- Turns on `cached_apps_freezer`, sets `max_cached_processes=4`, speeds up window/transition animations (`0.25x` / `0.5x`), disables the ambient screensaver, AOT-compiles OnyxTV, and trims caches.
 
 ---
 
-## Remote Button Mapping
+## Remote shortcuts (Chromecast Voice Remote)
 
-| Chromecast Remote Button | Action |
+| Button | What it does |
 | :--- | :--- |
-| **Google Assistant (Black Button)** | Triggers **Refresh Performance** (Force Stop + RAM clean behind Onyx overlay) globally from any app |
-| **YouTube Button** | Launches YouTube |
-| **Netflix Button** | Launches Jellyfin *(customizable in `RemoteButtonService.java`)* |
-| **Long-Press Any App Tile** | Opens quick menu (*Open App* / *App Info & Force Stop*) |
+| **Google Assistant (black button)** | Runs Refresh Performance (Force Stop + RAM clean) from any app |
+| **YouTube** | Opens YouTube |
+| **Netflix** | Opens Jellyfin *(edit `PKG_JELLYFIN` in `RemoteButtonService.java` to change)* |
+| **Long-press any app card** | Opens *Open App* / *App Info & Force Stop* menu |
 
 ---
 
-## Project Structure
+## Repo layout
 
 ```text
 onyxtv/
-├── docs/
-│   └── screenshots/
-│       ├── home.png                  # Main OnyxTV home screen
-│       ├── telemetry-hud.png         # Zoomed CPU / RAM / Disk HUD & quick controls
-│       ├── refresh-demo.gif          # Live animated Performance Reset demo
-│       ├── dock-navigation.gif       # Live animated 4-app dock & spotlight demo
-│       ├── app-carousel.gif          # Live animated 6+ app scrollable carousel demo
-│       ├── app-carousel.png          # 7-app carousel static preview
-│       ├── refresh-overlay.png       # Pure Onyx overlay during Force Stop
-│       ├── top-controls.png          # Refresh Performance focus state
-│       ├── bluetooth-focus.png       # Remotes & Accessories focus state
-│       └── wifi-focus.png            # Network & Internet focus state
+├── docs/screenshots/                 # Screenshots and GIFs
 ├── launcher/
-│   ├── AndroidManifest.xml           # Launcher, Assist target & Accessibility service
-│   ├── build.sh                      # Zero-Gradle build (aapt2 + javac + d8 + apksigner)
-│   ├── deploy.sh                     # One-command build, install & permission setup
-│   ├── res/xml/
-│   │   └── remote_button_service.xml # Accessibility service config
+│   ├── AndroidManifest.xml
+│   ├── build.sh                      # Raw aapt2 + javac + d8 + apksigner build
+│   ├── deploy.sh                     # Build, install, permissions & role setup
+│   ├── res/xml/remote_button_service.xml
 │   └── src/com/tvos/launcher/
-│       ├── MainActivity.java         # Home UI, telemetry HUD, dock & quick controls
-│       ├── AppCardView.java          # Smoked-glass tiles, vector glyphs & running dots
-│       ├── AmbientBackdropView.java  # Dithered pure-onyx obsidian backdrop
-│       ├── RemoteButtonService.java  # Global key remapper & Onyx Force-Stop overlay
-│       └── AssistTriggerActivity.java# Headless ASSIST role handler
+│       ├── MainActivity.java         # Home screen, telemetry HUD, dock & top controls
+│       ├── AppCardView.java          # App cards, custom icons & running dots
+│       ├── AmbientBackdropView.java  # Dithered dark background
+│       ├── RemoteButtonService.java  # Key remapper & force-stop overlay
+│       └── AssistTriggerActivity.java# Handles android.intent.action.ASSIST
 ├── scripts/
-│   ├── optimize.sh                   # Boot-safe Android TV OS optimizer
-│   └── rollback.sh                   # Full one-command stock restore
+│   ├── optimize.sh                   # Reversible OS-level debloat & tuning
+│   └── rollback.sh                   # Restores stock packages & settings
 ├── LICENSE
 └── README.md
 ```
@@ -198,4 +181,4 @@ onyxtv/
 
 ## License
 
-Released under the [MIT License](LICENSE) — created by **Newb Tinkerer**.
+[MIT](LICENSE) — Newb Tinkerer

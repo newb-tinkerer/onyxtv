@@ -9,8 +9,7 @@ import android.graphics.Shader;
 import android.view.View;
 
 /**
- * Pure, calm Onyx minimalist dark backdrop (Apple tvOS-style neutral dark obsidian).
- * Dithered multi-stop gradients eliminate 8-bit dark-mode color banding on 1080p/4K TVs.
+ * Dark gradient background with dithering enabled to avoid 8-bit banding on TVs.
  */
 public class AmbientBackdropView extends View {
 

@@ -4,8 +4,8 @@ import android.app.Activity;
 import android.os.Bundle;
 
 /**
- * Headless Assist target so the Chromecast remote's Google Assistant button
- * triggers OnyxTV's seamless Performance Reset globally from any app.
+ * No-UI activity registered for android.intent.action.ASSIST so the remote's
+ * Google Assistant button triggers Refresh Performance from any app.
  */
 public class AssistTriggerActivity extends Activity {
 
