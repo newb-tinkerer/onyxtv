@@ -1,0 +1,17 @@
+# Build artifacts & signing keys
+launcher/build/
+*.apk
+*.keystore
+*.jks
+
+# Local backups & logs
+backups/
+*.log
+
+# IDE & OS files
+.idea/
+*.iml
+.vscode/
+.DS_Store
+out/
+bin/

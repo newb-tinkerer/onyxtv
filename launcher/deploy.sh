@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+APK_PATH="$SCRIPT_DIR/build/onyxtv-launcher.apk"
+PKG="com.tvos.launcher"
+SERIAL="${1:-}"
+
+run_adb() {
+  if [ -n "$SERIAL" ]; then
+    adb -s "$SERIAL" "$@"
+  else
+    adb "$@"
+  fi
+}
+
+echo "==> Building OnyxTV APK..."
+bash "$SCRIPT_DIR/build.sh"
+
+echo "==> Installing APK to TV..."
+run_adb install -r "$APK_PATH"
+
+echo "==> Granting permissions (BLUETOOTH_CONNECT, WRITE_SECURE_SETTINGS)..."
+run_adb shell pm grant "$PKG" android.permission.BLUETOOTH_CONNECT
+run_adb shell pm grant "$PKG" android.permission.WRITE_SECURE_SETTINGS
+
+echo "==> Configuring default Home & Assistant shortcut..."
+run_adb shell cmd package set-home-activity "$PKG/.MainActivity" || true
+run_adb shell settings put secure assistant "$PKG/.AssistTriggerActivity"
+run_adb shell cmd role add-role-holder android.app.role.ASSISTANT "$PKG"
+
+echo "==> Ensuring RemoteButtonService accessibility service is enabled..."
+CURRENT_ACC="$(run_adb shell settings get secure enabled_accessibility_services | tr -d '\r')"
+SVC="$PKG/.RemoteButtonService"
+if [ -z "$CURRENT_ACC" ] || [ "$CURRENT_ACC" = "null" ]; then
+  run_adb shell settings put secure enabled_accessibility_services "$SVC"
+elif [[ "$CURRENT_ACC" != *"$SVC"* ]]; then
+  run_adb shell settings put secure enabled_accessibility_services "$CURRENT_ACC:$SVC"
+fi
+run_adb shell settings put secure accessibility_enabled 1
+
+echo "==> Launching OnyxTV..."
+run_adb shell am start -n "$PKG/.MainActivity" >/dev/null
+echo "Done! OnyxTV deployed and configured."
