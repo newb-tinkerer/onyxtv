@@ -13,8 +13,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.os.Build;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -66,7 +69,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * OnyxTV v2.0 home activity.
+ * OnyxTV home activity.
  * Displays clock, live CPU/RAM/disk stats, quick controls (refresh, Bluetooth, Wi-Fi),
  * spotlight text, and the app dock / carousel.
  */
@@ -96,6 +99,27 @@ public class MainActivity extends Activity {
     private TextView bluetoothCountView;
     private FrameLayout wifiButton;
     private WifiIconView wifiIcon;
+    private FrameLayout updateButton;
+    private UpdateIconView updateIcon;
+    private GradientDrawable updateNormalBg;
+    private GradientDrawable updateAlertBg;
+    private GradientDrawable updateFocusedBg;
+
+    // OTA update dropdown UI & state
+    private LinearLayout updateDropdown;
+    private TextView updateVersionView;
+    private TextView updateBodyView;
+    private LinearLayout updateProgressGroup;
+    private MiniBarView updateProgressBar;
+    private TextView updateProgressLabel;
+    private TextView updateActionBtn;
+    private boolean isUpdateDropdownOpen = false;
+    private boolean isCheckingUpdate = false;
+    private boolean isDownloadingUpdate = false;
+    private OtaUpdater.ReleaseInfo latestRelease = null;
+    private long lastUpdateCheckMs = 0L;
+    private String installedVersionName = "1.2";
+    private boolean otaReceiverRegistered = false;
 
     private LinearLayout heroTextGroup;
     private TextView spotlightTitle;
@@ -138,6 +162,34 @@ public class MainActivity extends Activity {
         PINNED_PRIORITY.put("com.android.vending", 3);
         PINNED_PRIORITY.put("com.android.tv.settings", 4);
     }
+
+    private final BroadcastReceiver otaInstallReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || !OtaUpdater.ACTION_INSTALL_STATUS.equals(intent.getAction())) return;
+            int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                if (confirm != null) {
+                    confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        startActivity(confirm);
+                    } catch (Exception e) {
+                        onOtaDownloadFinished("Unable to open installer");
+                    }
+                }
+            } else if (status == PackageInstaller.STATUS_SUCCESS) {
+                isDownloadingUpdate = false;
+                hideUpdateDropdown();
+                Toast.makeText(MainActivity.this, "OnyxTV updated", Toast.LENGTH_SHORT).show();
+            } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
+                onOtaDownloadFinished("Update cancelled");
+            } else {
+                String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+                onOtaDownloadFinished(msg != null && !msg.isEmpty() ? msg : "Installation failed");
+            }
+        }
+    };
 
     private final BroadcastReceiver bluetoothReceiver = new BroadcastReceiver() {
         @Override
@@ -264,7 +316,12 @@ public class MainActivity extends Activity {
         rightStatus.addView(bluetoothButton, btLp);
 
         wifiButton = buildWifiButton();
-        rightStatus.addView(wifiButton);
+        LinearLayout.LayoutParams wifiLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        wifiLp.rightMargin = dp(10);
+        rightStatus.addView(wifiButton, wifiLp);
+
+        updateButton = buildUpdateButton();
+        rightStatus.addView(updateButton);
 
         topBar.addView(rightStatus);
         content.addView(topBar);
@@ -320,13 +377,30 @@ public class MainActivity extends Activity {
 
         content.addView(dockHost);
         root.addView(content);
+
+        // 3. Floating OTA update dropdown anchored below the top-right notification icon
+        updateDropdown = buildUpdateDropdown();
+        root.addView(updateDropdown);
+
         setContentView(root);
+
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (pi.versionName != null && !pi.versionName.isEmpty()) {
+                installedVersionName = pi.versionName;
+            }
+        } catch (Exception ignored) {}
+        registerOtaReceiver();
+        refreshUpdateDropdownContent();
 
         updateClock();
         updateSystemStatsAsync();
         updateWifiStatus();
         updateBluetoothStatusAsync();
         loadAppsAsync();
+
+        // Check GitHub Releases after initial UI settles
+        handler.postDelayed(() -> triggerUpdateCheck(false), 2500);
     }
 
     @Override
@@ -341,6 +415,10 @@ public class MainActivity extends Activity {
         // Prime CPU delta after return/overlay transitions settle, then tick every 4s
         handler.postDelayed(statusTicker, 1500);
         loadAppsAsync();
+        // Periodically re-check GitHub Releases every 6 hours
+        if (lastUpdateCheckMs > 0 && (System.currentTimeMillis() - lastUpdateCheckMs) > 6L * 60L * 60L * 1000L) {
+            handler.postDelayed(() -> triggerUpdateCheck(false), 2500);
+        }
     }
 
     @Override
@@ -353,6 +431,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         isActivityDestroyed = true;
+        unregisterOtaReceiver();
         handler.removeCallbacksAndMessages(null);
         bgExecutor.shutdownNow();
         super.onDestroy();
@@ -360,6 +439,25 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (isUpdateDropdownOpen) {
+            int code = event.getKeyCode();
+            if (code == KeyEvent.KEYCODE_BACK) {
+                if (event.getAction() == KeyEvent.ACTION_UP) {
+                    hideUpdateDropdown();
+                }
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT
+                    || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                    || code == KeyEvent.KEYCODE_DPAD_UP
+                    || code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                // Keep focus cleanly trapped on the dropdown action button
+                if (updateActionBtn != null && !updateActionBtn.hasFocus()) {
+                    updateActionBtn.requestFocus();
+                }
+                return true;
+            }
+        }
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             return true;
         }
@@ -674,6 +772,340 @@ public class MainActivity extends Activity {
             fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(fallback);
         }
+    }
+
+    // --- TOP-RIGHT OTA UPDATE BUTTON & DROPDOWN ---
+    private FrameLayout buildUpdateButton() {
+        FrameLayout btn = new FrameLayout(this);
+        int size = dp(38);
+        btn.setLayoutParams(new LinearLayout.LayoutParams(size, size));
+        btn.setFocusable(true);
+        btn.setClickable(true);
+
+        updateIcon = new UpdateIconView(this);
+        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(dp(19), dp(19));
+        iconLp.gravity = Gravity.CENTER;
+        btn.addView(updateIcon, iconLp);
+
+        updateNormalBg = createCircleButtonBg(false);
+        updateAlertBg = new GradientDrawable();
+        updateAlertBg.setShape(GradientDrawable.OVAL);
+        updateAlertBg.setColor(0x224EA8FF);
+        updateAlertBg.setStroke(dp(1.2f), 0xAA4EA8FF);
+        updateFocusedBg = createCircleButtonBg(true);
+
+        btn.setBackground(updateNormalBg);
+        btn.setOnFocusChangeListener((v, hasFocus) -> {
+            applyUpdateButtonBg(hasFocus);
+            updateIcon.setTint(hasFocus ? Color.BLACK : 0xEBFFFFFF);
+            btn.animate().cancel();
+            btn.animate()
+                .scaleX(hasFocus ? 1.08f : 1f)
+                .scaleY(hasFocus ? 1.08f : 1f)
+                .setDuration(140)
+                .start();
+            if (hasFocus) {
+                if (latestRelease != null && latestRelease.isNewer) {
+                    updateSpotlightText("__update__", "Software Update",
+                        "OnyxTV " + latestRelease.tagName + " is ready to install");
+                } else {
+                    updateSpotlightText("__update__", "Software Updates",
+                        "OnyxTV v" + installedVersionName + " • Check for updates");
+                }
+            }
+        });
+
+        btn.setOnClickListener(v -> {
+            if (isUpdateDropdownOpen) {
+                hideUpdateDropdown();
+            } else {
+                showUpdateDropdown();
+            }
+        });
+        return btn;
+    }
+
+    private void applyUpdateButtonBg(boolean focused) {
+        if (updateButton == null) return;
+        if (focused) {
+            updateButton.setBackground(updateFocusedBg);
+        } else if (latestRelease != null && latestRelease.isNewer) {
+            updateButton.setBackground(updateAlertBg);
+        } else {
+            updateButton.setBackground(updateNormalBg);
+        }
+    }
+
+    private LinearLayout buildUpdateDropdown() {
+        LinearLayout panel = new LinearLayout(this) {
+            @Override
+            public boolean hasOverlappingRendering() {
+                return false;
+            }
+        };
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(18), dp(16), dp(18), dp(16));
+        panel.setVisibility(View.GONE);
+        panel.setAlpha(0f);
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+            dp(320), ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        lp.gravity = Gravity.TOP | Gravity.END;
+        lp.topMargin = dp(84);
+        lp.rightMargin = dp(PAGE_PAD_H_DP);
+        panel.setLayoutParams(lp);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(dp(18));
+        bg.setColor(0xF514161D);
+        bg.setStroke(dp(1), 0x2EFFFFFF);
+        panel.setBackground(bg);
+
+        // Header row: title + version badge
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = new TextView(this);
+        title.setText("Software Update");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        title.setTypeface(SANS_MEDIUM);
+        title.setTextColor(Color.WHITE);
+        title.setSingleLine(true);
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        updateVersionView = new TextView(this);
+        updateVersionView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        updateVersionView.setTypeface(SANS_MEDIUM);
+        updateVersionView.setTextColor(0xB8FFFFFF);
+        updateVersionView.setSingleLine(true);
+        header.addView(updateVersionView);
+
+        panel.addView(header);
+
+        // Body / release notes
+        updateBodyView = new TextView(this);
+        updateBodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        updateBodyView.setTypeface(SANS_REGULAR);
+        updateBodyView.setTextColor(0xA6FFFFFF);
+        updateBodyView.setLineSpacing(dp(2), 1.0f);
+        updateBodyView.setMaxLines(4);
+        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        bodyLp.topMargin = dp(8);
+        panel.addView(updateBodyView, bodyLp);
+
+        // Inline download progress block
+        updateProgressGroup = new LinearLayout(this);
+        updateProgressGroup.setOrientation(LinearLayout.VERTICAL);
+        updateProgressGroup.setVisibility(View.GONE);
+        LinearLayout.LayoutParams progGroupLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        progGroupLp.topMargin = dp(12);
+
+        updateProgressBar = new MiniBarView(this);
+        updateProgressGroup.addView(updateProgressBar, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(4)
+        ));
+
+        updateProgressLabel = new TextView(this);
+        updateProgressLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        updateProgressLabel.setTypeface(SANS_MEDIUM);
+        updateProgressLabel.setTextColor(0xCCFFFFFF);
+        updateProgressLabel.setSingleLine(true);
+        LinearLayout.LayoutParams progLblLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        progLblLp.topMargin = dp(6);
+        updateProgressGroup.addView(updateProgressLabel, progLblLp);
+        panel.addView(updateProgressGroup, progGroupLp);
+
+        // Primary action button
+        updateActionBtn = new TextView(this);
+        updateActionBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        updateActionBtn.setTypeface(SANS_MEDIUM);
+        updateActionBtn.setGravity(Gravity.CENTER);
+        updateActionBtn.setFocusable(true);
+        updateActionBtn.setClickable(true);
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(36)
+        );
+        btnLp.topMargin = dp(14);
+        updateActionBtn.setLayoutParams(btnLp);
+
+        final GradientDrawable btnNormal = createPillButtonBg(false);
+        final GradientDrawable btnFocused = createPillButtonBg(true);
+        updateActionBtn.setBackground(btnNormal);
+        updateActionBtn.setTextColor(0xEBFFFFFF);
+        updateActionBtn.setOnFocusChangeListener((v, hasFocus) -> {
+            updateActionBtn.setBackground(hasFocus ? btnFocused : btnNormal);
+            updateActionBtn.setTextColor(hasFocus ? Color.BLACK : 0xEBFFFFFF);
+        });
+        updateActionBtn.setOnClickListener(v -> onUpdateActionClicked());
+        panel.addView(updateActionBtn);
+
+        return panel;
+    }
+
+    private void showUpdateDropdown() {
+        isUpdateDropdownOpen = true;
+        refreshUpdateDropdownContent();
+        updateDropdown.animate().cancel();
+        updateDropdown.setVisibility(View.VISIBLE);
+        updateDropdown.setAlpha(0f);
+        updateDropdown.setTranslationY(-dp(8));
+        updateDropdown.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(160)
+            .setInterpolator(TEXT_INTERPOLATOR)
+            .start();
+        updateActionBtn.requestFocus();
+    }
+
+    private void hideUpdateDropdown() {
+        if (!isUpdateDropdownOpen) return;
+        isUpdateDropdownOpen = false;
+        updateDropdown.animate().cancel();
+        updateDropdown.animate()
+            .alpha(0f)
+            .translationY(-dp(6))
+            .setDuration(130)
+            .setInterpolator(TEXT_INTERPOLATOR)
+            .withEndAction(() -> {
+                if (!isUpdateDropdownOpen) {
+                    updateDropdown.setVisibility(View.GONE);
+                }
+            })
+            .start();
+        if (updateButton != null) {
+            updateButton.requestFocus();
+        }
+    }
+
+    private void refreshUpdateDropdownContent() {
+        if (updateVersionView == null) return;
+        // Keep updateActionBtn enabled at all times so Android TV never drops focus
+        // onto another top-bar button while checking/downloading.
+        if (latestRelease != null && latestRelease.isNewer) {
+            updateVersionView.setText("v" + installedVersionName + " → " + latestRelease.tagName);
+            updateVersionView.setTextColor(0xFF7CB8FF);
+            updateBodyView.setText(latestRelease.summary);
+            if (!isDownloadingUpdate) {
+                updateProgressGroup.setVisibility(View.GONE);
+                updateActionBtn.setText("Update Now");
+                updateActionBtn.setAlpha(1f);
+            }
+        } else {
+            updateVersionView.setText("v" + installedVersionName);
+            updateVersionView.setTextColor(0x99FFFFFF);
+            if (isCheckingUpdate) {
+                updateBodyView.setText("Checking GitHub for the latest release…");
+                updateActionBtn.setText("Checking…");
+                updateActionBtn.setAlpha(0.72f);
+            } else {
+                updateBodyView.setText("You're running the latest version of OnyxTV.");
+                updateActionBtn.setText("Check for Updates");
+                updateActionBtn.setAlpha(1f);
+            }
+            updateProgressGroup.setVisibility(View.GONE);
+        }
+    }
+
+    private void triggerUpdateCheck(final boolean userInitiated) {
+        if (isCheckingUpdate || isDownloadingUpdate) return;
+        isCheckingUpdate = true;
+        if (userInitiated) {
+            refreshUpdateDropdownContent();
+        }
+        OtaUpdater.checkForUpdate(installedVersionName, (info, error) -> {
+            if (isActivityDestroyed) return;
+            isCheckingUpdate = false;
+            lastUpdateCheckMs = System.currentTimeMillis();
+            if (info != null) {
+                latestRelease = info;
+                if (updateIcon != null) {
+                    updateIcon.setHasUpdate(info.isNewer);
+                }
+                applyUpdateButtonBg(updateButton != null && updateButton.hasFocus());
+            }
+            refreshUpdateDropdownContent();
+            if (userInitiated && error != null) {
+                updateBodyView.setText(error);
+            }
+        });
+    }
+
+    private void onUpdateActionClicked() {
+        if (isDownloadingUpdate || isCheckingUpdate) return;
+        if (latestRelease != null && latestRelease.isNewer) {
+            isDownloadingUpdate = true;
+            updateProgressGroup.setVisibility(View.VISIBLE);
+            updateProgressBar.setProgress(0f);
+            updateProgressLabel.setText("Downloading " + latestRelease.tagName + "…");
+            updateActionBtn.setText("Downloading…");
+            updateActionBtn.setAlpha(0.72f);
+
+            OtaUpdater.downloadAndInstall(this, latestRelease, new OtaUpdater.DownloadCallback() {
+                @Override
+                public void onProgress(int percent) {
+                    if (isActivityDestroyed) return;
+                    updateProgressBar.setProgress(percent / 100f);
+                    updateProgressLabel.setText("Downloading… " + percent + "%");
+                }
+
+                @Override
+                public void onInstalling() {
+                    if (isActivityDestroyed) return;
+                    updateProgressBar.setProgress(1f);
+                    updateProgressLabel.setText("Opening installer…");
+                    updateActionBtn.setText("Installing…");
+                }
+
+                @Override
+                public void onError(String message) {
+                    if (isActivityDestroyed) return;
+                    onOtaDownloadFinished(message);
+                }
+            });
+        } else {
+            triggerUpdateCheck(true);
+        }
+    }
+
+    private void onOtaDownloadFinished(String message) {
+        isDownloadingUpdate = false;
+        updateProgressGroup.setVisibility(View.GONE);
+        updateActionBtn.setAlpha(1f);
+        refreshUpdateDropdownContent();
+        if (message != null && !message.isEmpty()) {
+            updateBodyView.setText(message);
+        }
+    }
+
+    private void registerOtaReceiver() {
+        if (otaReceiverRegistered) return;
+        try {
+            IntentFilter f = new IntentFilter(OtaUpdater.ACTION_INSTALL_STATUS);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(otaInstallReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(otaInstallReceiver, f);
+            }
+            otaReceiverRegistered = true;
+        } catch (Exception ignored) {}
+    }
+
+    private void unregisterOtaReceiver() {
+        if (!otaReceiverRegistered) return;
+        try {
+            unregisterReceiver(otaInstallReceiver);
+        } catch (Exception ignored) {}
+        otaReceiverRegistered = false;
     }
 
     // --- LIVE STATUS UPDATES ---
@@ -1489,6 +1921,84 @@ public class MainActivity extends Activity {
 
             if (!connected) {
                 canvas.drawLine(w * 0.16f, h * 0.14f, w * 0.84f, h * 0.86f, slashPaint);
+            }
+        }
+    }
+
+    /**
+     * Crisp vector software-update download icon (arrow into tray) with a luminous
+     * blue badge dot when a newer GitHub release is available.
+     */
+    private static class UpdateIconView extends View {
+        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dotHaloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path arrowPath = new Path();
+        private final Path trayPath = new Path();
+        private boolean hasUpdate = false;
+        private float dotCx, dotCy, dotR;
+
+        UpdateIconView(Context context) {
+            super(context);
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeCap(Paint.Cap.ROUND);
+            strokePaint.setStrokeJoin(Paint.Join.ROUND);
+            dotHaloPaint.setStyle(Paint.Style.FILL);
+            dotHaloPaint.setColor(0xFF14161D);
+            dotPaint.setStyle(Paint.Style.FILL);
+            dotPaint.setColor(0xFF4EA8FF);
+            setTint(0xEBFFFFFF);
+        }
+
+        void setTint(int color) {
+            strokePaint.setColor(color);
+            dotHaloPaint.setColor(color == Color.BLACK ? 0xF2FFFFFF : 0xFF14161D);
+            invalidate();
+        }
+
+        void setHasUpdate(boolean available) {
+            if (hasUpdate != available) {
+                hasUpdate = available;
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w <= 0 || h <= 0) return;
+            float stroke = Math.max(2.1f, Math.min(w, h) * 0.11f);
+            strokePaint.setStrokeWidth(stroke);
+
+            // Downward arrow shaft + chevron
+            arrowPath.reset();
+            arrowPath.moveTo(w * 0.50f, h * 0.16f);
+            arrowPath.lineTo(w * 0.50f, h * 0.62f);
+            arrowPath.moveTo(w * 0.31f, h * 0.45f);
+            arrowPath.lineTo(w * 0.50f, h * 0.64f);
+            arrowPath.lineTo(w * 0.69f, h * 0.45f);
+
+            // Bottom rounded tray
+            trayPath.reset();
+            trayPath.moveTo(w * 0.18f, h * 0.64f);
+            trayPath.lineTo(w * 0.18f, h * 0.78f);
+            trayPath.quadTo(w * 0.18f, h * 0.84f, w * 0.25f, h * 0.84f);
+            trayPath.lineTo(w * 0.75f, h * 0.84f);
+            trayPath.quadTo(w * 0.82f, h * 0.84f, w * 0.82f, h * 0.78f);
+            trayPath.lineTo(w * 0.82f, h * 0.64f);
+
+            dotCx = w * 0.82f;
+            dotCy = h * 0.18f;
+            dotR = Math.max(3.4f, w * 0.16f);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            canvas.drawPath(arrowPath, strokePaint);
+            canvas.drawPath(trayPath, strokePaint);
+            if (hasUpdate) {
+                canvas.drawCircle(dotCx, dotCy, dotR + 1.8f, dotHaloPaint);
+                canvas.drawCircle(dotCx, dotCy, dotR, dotPaint);
             }
         }
     }
