@@ -27,15 +27,21 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.StatFs;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -54,6 +60,8 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.lang.reflect.Method;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -106,6 +114,29 @@ public class MainActivity extends Activity {
     private GradientDrawable updateAlertBg;
     private GradientDrawable updateFocusedBg;
 
+    // Floating top-bar dropdowns (shared single-active state)
+    private static final int DROPDOWN_NONE = 0;
+    private static final int DROPDOWN_BT = 1;
+    private static final int DROPDOWN_WIFI = 2;
+    private static final int DROPDOWN_UPDATE = 3;
+    private int activeDropdown = DROPDOWN_NONE;
+
+    // Bluetooth dropdown UI
+    private LinearLayout btDropdown;
+    private TextView btStatusSubtitle;
+    private ScrollView btDevicesScroll;
+    private LinearLayout btDevicesContainer;
+    private TextView btActionBtn;
+
+    // Wi-Fi dropdown UI
+    private LinearLayout wifiDropdown;
+    private TextView wifiStatusSubtitle;
+    private TextView wifiNetworkVal;
+    private TextView wifiIpVal;
+    private TextView wifiSignalVal;
+    private TextView wifiSpeedVal;
+    private TextView wifiActionBtn;
+
     // OTA update dropdown UI & state
     private LinearLayout updateDropdown;
     private TextView updateTitleView;
@@ -117,7 +148,6 @@ public class MainActivity extends Activity {
     private MiniBarView updateProgressBar;
     private TextView updateProgressLabel;
     private TextView updateActionBtn;
-    private boolean isUpdateDropdownOpen = false;
     private boolean isCheckingUpdate = false;
     private boolean isDownloadingUpdate = false;
     private OtaUpdater.ReleaseInfo latestRelease = null;
@@ -184,7 +214,7 @@ public class MainActivity extends Activity {
                 }
             } else if (status == PackageInstaller.STATUS_SUCCESS) {
                 isDownloadingUpdate = false;
-                hideUpdateDropdown();
+                closeActiveDropdown(true);
                 Toast.makeText(MainActivity.this, "OnyxTV updated", Toast.LENGTH_SHORT).show();
             } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
                 onOtaDownloadFinished("Update cancelled");
@@ -382,7 +412,11 @@ public class MainActivity extends Activity {
         content.addView(dockHost);
         root.addView(content);
 
-        // 3. Floating OTA update dropdown anchored below the top-right notification icon
+        // 3. Floating top-bar dropdowns (Bluetooth, Wi-Fi, Software Update)
+        btDropdown = buildBluetoothDropdown();
+        root.addView(btDropdown);
+        wifiDropdown = buildWifiDropdown();
+        root.addView(wifiDropdown);
         updateDropdown = buildUpdateDropdown();
         root.addView(updateDropdown);
 
@@ -443,39 +477,46 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (isUpdateDropdownOpen) {
+        if (activeDropdown != DROPDOWN_NONE) {
             int code = event.getKeyCode();
             if (code == KeyEvent.KEYCODE_BACK) {
                 if (event.getAction() == KeyEvent.ACTION_UP) {
-                    hideUpdateDropdown();
+                    closeActiveDropdown(true);
                 }
                 return true;
             }
             if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 return true;
             }
+            ScrollView activeScroll = activeDropdown == DROPDOWN_UPDATE
+                ? updateNotesScroll
+                : (activeDropdown == DROPDOWN_BT ? btDevicesScroll : null);
+            TextView activeBtn = activeDropdown == DROPDOWN_UPDATE
+                ? updateActionBtn
+                : (activeDropdown == DROPDOWN_BT ? btActionBtn : wifiActionBtn);
+
             if (code == KeyEvent.KEYCODE_DPAD_UP) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                    boolean canScroll = updateNotesScroll != null
-                        && (updateNotesScroll.canScrollVertically(1) || updateNotesScroll.canScrollVertically(-1));
-                    if (updateActionBtn != null && updateActionBtn.hasFocus() && canScroll) {
-                        updateNotesScroll.requestFocus();
-                    } else if (updateNotesScroll != null && updateNotesScroll.hasFocus()) {
-                        updateNotesScroll.smoothScrollBy(0, -dp(44));
+                    boolean canScroll = activeScroll != null
+                        && (activeScroll.canScrollVertically(1) || activeScroll.canScrollVertically(-1));
+                    if (activeBtn != null && activeBtn.hasFocus() && canScroll) {
+                        activeScroll.requestFocus();
+                    } else if (activeScroll != null && activeScroll.hasFocus()) {
+                        activeScroll.smoothScrollBy(0, -dp(44));
                     }
                 }
                 return true;
             }
             if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                    if (updateNotesScroll != null && updateNotesScroll.hasFocus()) {
-                        if (updateNotesScroll.canScrollVertically(1)) {
-                            updateNotesScroll.smoothScrollBy(0, dp(44));
-                        } else if (updateActionBtn != null) {
-                            updateActionBtn.requestFocus();
+                    if (activeScroll != null && activeScroll.hasFocus()) {
+                        if (activeScroll.canScrollVertically(1)) {
+                            activeScroll.smoothScrollBy(0, dp(44));
+                        } else if (activeBtn != null) {
+                            activeBtn.requestFocus();
                         }
-                    } else if (updateActionBtn != null && !updateActionBtn.hasFocus()) {
-                        updateActionBtn.requestFocus();
+                    } else if (activeBtn != null && !activeBtn.hasFocus()) {
+                        activeBtn.requestFocus();
                     }
                 }
                 return true;
@@ -692,7 +733,7 @@ public class MainActivity extends Activity {
             }
         });
 
-        btn.setOnClickListener(v -> openBluetoothPairing());
+        btn.setOnClickListener(v -> toggleDropdown(DROPDOWN_BT));
         return btn;
     }
 
@@ -769,7 +810,7 @@ public class MainActivity extends Activity {
             }
         });
 
-        btn.setOnClickListener(v -> openWifiSettings());
+        btn.setOnClickListener(v -> toggleDropdown(DROPDOWN_WIFI));
         return btn;
     }
 
@@ -838,13 +879,7 @@ public class MainActivity extends Activity {
             }
         });
 
-        btn.setOnClickListener(v -> {
-            if (isUpdateDropdownOpen) {
-                hideUpdateDropdown();
-            } else {
-                showUpdateDropdown();
-            }
-        });
+        btn.setOnClickListener(v -> toggleDropdown(DROPDOWN_UPDATE));
         return btn;
     }
 
@@ -859,7 +894,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private LinearLayout buildUpdateDropdown() {
+    private LinearLayout createDropdownPanelShell() {
         LinearLayout panel = new LinearLayout(this) {
             @Override
             public boolean hasOverlappingRendering() {
@@ -885,6 +920,444 @@ public class MainActivity extends Activity {
         bg.setColor(0xF514161D);
         bg.setStroke(dp(1), 0x2EFFFFFF);
         panel.setBackground(bg);
+        return panel;
+    }
+
+    private View createDropdownDivider() {
+        View d = new View(this);
+        d.setBackgroundColor(0x18FFFFFF);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+        );
+        divLp.topMargin = dp(10);
+        divLp.bottomMargin = dp(10);
+        d.setLayoutParams(divLp);
+        return d;
+    }
+
+    private TextView createDropdownActionButton(String text, View.OnClickListener listener) {
+        TextView btn = new TextView(this);
+        btn.setText(text);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        btn.setTypeface(SANS_MEDIUM);
+        btn.setGravity(Gravity.CENTER);
+        btn.setFocusable(true);
+        btn.setClickable(true);
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(36)
+        );
+        btnLp.topMargin = dp(14);
+        btn.setLayoutParams(btnLp);
+
+        final GradientDrawable btnNormal = createPillButtonBg(false);
+        final GradientDrawable btnFocused = createPillButtonBg(true);
+        btn.setBackground(btnNormal);
+        btn.setTextColor(0xEBFFFFFF);
+        btn.setOnFocusChangeListener((v, hasFocus) -> {
+            btn.setBackground(hasFocus ? btnFocused : btnNormal);
+            btn.setTextColor(hasFocus ? Color.BLACK : 0xEBFFFFFF);
+        });
+        btn.setOnClickListener(listener);
+        return btn;
+    }
+
+    private LinearLayout buildBluetoothDropdown() {
+        LinearLayout panel = createDropdownPanelShell();
+
+        TextView title = new TextView(this);
+        title.setText("Bluetooth");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        title.setTypeface(SANS_MEDIUM);
+        title.setTextColor(Color.WHITE);
+        title.setSingleLine(true);
+        panel.addView(title);
+
+        btStatusSubtitle = new TextView(this);
+        btStatusSubtitle.setText("Checking devices…");
+        btStatusSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btStatusSubtitle.setTypeface(SANS_MEDIUM);
+        btStatusSubtitle.setTextColor(0x99FFFFFF);
+        btStatusSubtitle.setSingleLine(true);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        subLp.topMargin = dp(4);
+        panel.addView(btStatusSubtitle, subLp);
+
+        panel.addView(createDropdownDivider());
+
+        final int maxListHeight = dp(148);
+        btDevicesScroll = new ScrollView(this) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxListHeight, MeasureSpec.AT_MOST));
+            }
+        };
+        btDevicesScroll.setFocusable(true);
+        btDevicesScroll.setVerticalScrollBarEnabled(true);
+        btDevicesScroll.setScrollbarFadingEnabled(false);
+        btDevicesScroll.setVerticalFadingEdgeEnabled(true);
+        btDevicesScroll.setFadingEdgeLength(dp(12));
+        btDevicesScroll.setPadding(dp(4), dp(2), dp(6), dp(2));
+
+        final GradientDrawable listNormalBg = new GradientDrawable();
+        listNormalBg.setShape(GradientDrawable.RECTANGLE);
+        listNormalBg.setCornerRadius(dp(10));
+        listNormalBg.setColor(Color.TRANSPARENT);
+        final GradientDrawable listFocusedBg = new GradientDrawable();
+        listFocusedBg.setShape(GradientDrawable.RECTANGLE);
+        listFocusedBg.setCornerRadius(dp(10));
+        listFocusedBg.setColor(0x10FFFFFF);
+        listFocusedBg.setStroke(dp(1), 0x55FFFFFF);
+        btDevicesScroll.setBackground(listNormalBg);
+        btDevicesScroll.setOnFocusChangeListener((v, hasFocus) ->
+            btDevicesScroll.setBackground(hasFocus ? listFocusedBg : listNormalBg)
+        );
+
+        btDevicesContainer = new LinearLayout(this);
+        btDevicesContainer.setOrientation(LinearLayout.VERTICAL);
+        btDevicesScroll.addView(btDevicesContainer, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        panel.addView(btDevicesScroll, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        btActionBtn = createDropdownActionButton("Remotes & Accessories", v -> {
+            closeActiveDropdown(false);
+            openBluetoothPairing();
+        });
+        panel.addView(btActionBtn);
+        return panel;
+    }
+
+    private LinearLayout buildWifiDropdown() {
+        LinearLayout panel = createDropdownPanelShell();
+
+        TextView title = new TextView(this);
+        title.setText("Network & Internet");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        title.setTypeface(SANS_MEDIUM);
+        title.setTextColor(Color.WHITE);
+        title.setSingleLine(true);
+        panel.addView(title);
+
+        wifiStatusSubtitle = new TextView(this);
+        wifiStatusSubtitle.setText("Checking connection…");
+        wifiStatusSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        wifiStatusSubtitle.setTypeface(SANS_MEDIUM);
+        wifiStatusSubtitle.setTextColor(0x99FFFFFF);
+        wifiStatusSubtitle.setSingleLine(true);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        subLp.topMargin = dp(4);
+        panel.addView(wifiStatusSubtitle, subLp);
+
+        panel.addView(createDropdownDivider());
+
+        wifiNetworkVal = addDropdownInfoRow(panel, "Network", "--", false);
+        wifiIpVal = addDropdownInfoRow(panel, "IP Address", "--", true);
+        wifiSignalVal = addDropdownInfoRow(panel, "Signal", "--", true);
+        wifiSpeedVal = addDropdownInfoRow(panel, "Link Speed", "--", true);
+
+        wifiActionBtn = createDropdownActionButton("Network Settings", v -> {
+            closeActiveDropdown(false);
+            openWifiSettings();
+        });
+        panel.addView(wifiActionBtn);
+        return panel;
+    }
+
+    private TextView addDropdownInfoRow(LinearLayout parent, String label, String initialVal, boolean addTopMargin) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        if (addTopMargin) {
+            rowLp.topMargin = dp(7);
+        }
+
+        TextView lbl = new TextView(this);
+        lbl.setText(label);
+        lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        lbl.setTypeface(SANS_REGULAR);
+        lbl.setTextColor(0x88FFFFFF);
+        lbl.setSingleLine(true);
+        row.addView(lbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView val = new TextView(this);
+        val.setText(initialVal);
+        val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        val.setTypeface(SANS_MEDIUM);
+        val.setTextColor(0xE8FFFFFF);
+        val.setSingleLine(true);
+        val.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(val);
+
+        parent.addView(row, rowLp);
+        return val;
+    }
+
+    private static class BtDeviceEntry {
+        final String name;
+        final boolean connected;
+        final int batteryPct;
+
+        BtDeviceEntry(String name, boolean connected, int batteryPct) {
+            this.name = name;
+            this.connected = connected;
+            this.batteryPct = batteryPct;
+        }
+    }
+
+    private void refreshBluetoothDropdownAsync() {
+        if (isActivityDestroyed) return;
+        bgExecutor.execute(() -> {
+            boolean enabled = false;
+            final List<BtDeviceEntry> items = new ArrayList<>();
+            try {
+                BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
+                BluetoothAdapter adapter = bm != null ? bm.getAdapter() : BluetoothAdapter.getDefaultAdapter();
+                if (adapter != null && adapter.isEnabled()) {
+                    enabled = true;
+                    Set<String> gattConnected = new HashSet<>();
+                    if (bm != null) {
+                        try {
+                            for (BluetoothDevice d : bm.getConnectedDevices(BluetoothProfile.GATT)) {
+                                if (d.getAddress() != null) gattConnected.add(d.getAddress());
+                            }
+                        } catch (Exception ignored) {}
+                        try {
+                            for (BluetoothDevice d : bm.getConnectedDevices(BluetoothProfile.GATT_SERVER)) {
+                                if (d.getAddress() != null) gattConnected.add(d.getAddress());
+                            }
+                        } catch (Exception ignored) {}
+                    }
+
+                    Method isConnectedMethod = null;
+                    Method getBatteryMethod = null;
+                    try { isConnectedMethod = BluetoothDevice.class.getMethod("isConnected"); } catch (Exception ignored) {}
+                    try { getBatteryMethod = BluetoothDevice.class.getMethod("getBatteryLevel"); } catch (Exception ignored) {}
+
+                    Set<BluetoothDevice> bonded = adapter.getBondedDevices();
+                    if (bonded != null) {
+                        for (BluetoothDevice dev : bonded) {
+                            String name = null;
+                            try { name = dev.getName(); } catch (SecurityException ignored) {}
+                            if (name == null || name.trim().isEmpty()) {
+                                name = dev.getAddress() != null ? dev.getAddress() : "Bluetooth Device";
+                            }
+                            boolean conn = dev.getAddress() != null && gattConnected.contains(dev.getAddress());
+                            if (!conn && isConnectedMethod != null) {
+                                try {
+                                    conn = Boolean.TRUE.equals(isConnectedMethod.invoke(dev));
+                                } catch (Exception ignored) {}
+                            }
+                            int battery = -1;
+                            if (conn && getBatteryMethod != null) {
+                                try {
+                                    Object res = getBatteryMethod.invoke(dev);
+                                    if (res instanceof Integer) {
+                                        int b = (Integer) res;
+                                        if (b >= 0 && b <= 100) battery = b;
+                                    }
+                                } catch (Exception ignored) {}
+                            }
+                            items.add(new BtDeviceEntry(name, conn, battery));
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            Collections.sort(items, (a, b) -> {
+                if (a.connected != b.connected) return a.connected ? -1 : 1;
+                return a.name.compareToIgnoreCase(b.name);
+            });
+
+            int connCount = 0;
+            for (BtDeviceEntry e : items) {
+                if (e.connected) connCount++;
+            }
+            final boolean fEnabled = enabled;
+            final int fConnCount = connCount;
+
+            handler.post(() -> {
+                if (isActivityDestroyed || btDevicesContainer == null) return;
+                btDevicesContainer.removeAllViews();
+                if (!fEnabled) {
+                    btStatusSubtitle.setText("Bluetooth is off");
+                    btStatusSubtitle.setTextColor(0x99FFFFFF);
+                    addBtEmptyLabel("Turn on Bluetooth in Remotes & Accessories.");
+                    return;
+                }
+
+                btStatusSubtitle.setText(fConnCount + " connected  •  " + items.size() + " paired");
+                btStatusSubtitle.setTextColor(fConnCount > 0 ? 0xFF6EE798 : 0x99FFFFFF);
+
+                if (items.isEmpty()) {
+                    addBtEmptyLabel("No paired devices yet.");
+                    return;
+                }
+
+                for (int i = 0; i < items.size(); i++) {
+                    BtDeviceEntry entry = items.get(i);
+                    LinearLayout row = new LinearLayout(MainActivity.this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    );
+                    if (i > 0) rLp.topMargin = dp(8);
+
+                    View dot = new View(MainActivity.this);
+                    int dotSize = dp(6);
+                    LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dotSize, dotSize);
+                    dLp.rightMargin = dp(9);
+                    GradientDrawable dotBg = new GradientDrawable();
+                    dotBg.setShape(GradientDrawable.OVAL);
+                    dotBg.setColor(entry.connected ? 0xFF5CE08C : 0x44FFFFFF);
+                    dot.setBackground(dotBg);
+                    row.addView(dot, dLp);
+
+                    TextView nameTv = new TextView(MainActivity.this);
+                    nameTv.setText(entry.name);
+                    nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                    nameTv.setTypeface(entry.connected ? SANS_MEDIUM : SANS_REGULAR);
+                    nameTv.setTextColor(entry.connected ? 0xF0FFFFFF : 0x8CFFFFFF);
+                    nameTv.setSingleLine(true);
+                    nameTv.setEllipsize(TextUtils.TruncateAt.END);
+                    LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    nLp.rightMargin = dp(8);
+                    row.addView(nameTv, nLp);
+
+                    TextView stTv = new TextView(MainActivity.this);
+                    if (entry.connected && entry.batteryPct >= 0) {
+                        stTv.setText(entry.batteryPct + "%");
+                        stTv.setTextColor(0xB8FFFFFF);
+                    } else if (entry.connected) {
+                        stTv.setText("Connected");
+                        stTv.setTextColor(0xFF6EE798);
+                    } else {
+                        stTv.setText("Saved");
+                        stTv.setTextColor(0x66FFFFFF);
+                    }
+                    stTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                    stTv.setTypeface(SANS_MEDIUM);
+                    stTv.setSingleLine(true);
+                    row.addView(stTv);
+
+                    btDevicesContainer.addView(row, rLp);
+                }
+            });
+        });
+    }
+
+    private void addBtEmptyLabel(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tv.setTypeface(SANS_REGULAR);
+        tv.setTextColor(0x99FFFFFF);
+        btDevicesContainer.addView(tv);
+    }
+
+    private void refreshWifiDropdownAsync() {
+        if (isActivityDestroyed) return;
+        bgExecutor.execute(() -> {
+            boolean connected = false;
+            boolean isEthernet = false;
+            String networkName = "Not connected";
+            String ipAddr = "--";
+            String signalText = "--";
+            String speedText = "--";
+
+            try {
+                ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    Network active = cm.getActiveNetwork();
+                    if (active != null) {
+                        NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                        if (caps != null) {
+                            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                                connected = true;
+                                isEthernet = true;
+                                networkName = "Ethernet";
+                                signalText = "Wired";
+                            } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                                connected = true;
+                            }
+                        }
+                        LinkProperties lp = cm.getLinkProperties(active);
+                        if (lp != null) {
+                            for (LinkAddress la : lp.getLinkAddresses()) {
+                                InetAddress addr = la.getAddress();
+                                if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                                    ipAddr = addr.getHostAddress();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (connected && !isEthernet) {
+                    WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                    if (wm != null) {
+                        WifiInfo wi = wm.getConnectionInfo();
+                        if (wi != null) {
+                            String ssid = wi.getSSID();
+                            if (ssid != null && !ssid.isEmpty() && !"<unknown ssid>".equalsIgnoreCase(ssid)) {
+                                if (ssid.startsWith("\"") && ssid.endsWith("\"") && ssid.length() >= 2) {
+                                    ssid = ssid.substring(1, ssid.length() - 1);
+                                }
+                                networkName = ssid;
+                            } else {
+                                networkName = "Wi-Fi";
+                            }
+
+                            int rssi = wi.getRssi();
+                            if (rssi > -120 && rssi < 0) {
+                                String quality = rssi >= -55 ? "Excellent"
+                                    : (rssi >= -67 ? "Good" : (rssi >= -76 ? "Fair" : "Weak"));
+                                signalText = quality + " (" + rssi + " dBm)";
+                            }
+
+                            int speedMbps = wi.getLinkSpeed();
+                            int freqMhz = wi.getFrequency();
+                            if (speedMbps > 0) {
+                                String band = freqMhz >= 4900 ? "5 GHz" : (freqMhz >= 2400 ? "2.4 GHz" : "");
+                                speedText = band.isEmpty()
+                                    ? (speedMbps + " Mbps")
+                                    : (speedMbps + " Mbps (" + band + ")");
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            final boolean fConnected = connected;
+            final String fNetwork = networkName;
+            final String fIp = ipAddr;
+            final String fSignal = signalText;
+            final String fSpeed = speedText;
+
+            handler.post(() -> {
+                if (isActivityDestroyed || wifiStatusSubtitle == null) return;
+                wifiStatusSubtitle.setText(fConnected ? "Connected" : "Offline");
+                wifiStatusSubtitle.setTextColor(fConnected ? 0xFF6EE798 : 0xFFE86A6A);
+                wifiNetworkVal.setText(fNetwork);
+                wifiIpVal.setText(fIp);
+                wifiSignalVal.setText(fSignal);
+                wifiSpeedVal.setText(fSpeed);
+            });
+        });
+    }
+
+    private LinearLayout buildUpdateDropdown() {
+        LinearLayout panel = createDropdownPanelShell();
 
         // Header title
         updateTitleView = new TextView(this);
@@ -908,14 +1381,8 @@ public class MainActivity extends Activity {
         panel.addView(updateVersionView, verLp);
 
         // Subtle divider before release notes
-        updateDividerView = new View(this);
-        updateDividerView.setBackgroundColor(0x18FFFFFF);
-        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
-        );
-        divLp.topMargin = dp(10);
-        divLp.bottomMargin = dp(10);
-        panel.addView(updateDividerView, divLp);
+        updateDividerView = createDropdownDivider();
+        panel.addView(updateDividerView);
 
         // Scrollable release notes area (D-pad scrollable when notes overflow)
         final int maxNotesHeight = dp(148);
@@ -987,68 +1454,83 @@ public class MainActivity extends Activity {
         panel.addView(updateProgressGroup, progGroupLp);
 
         // Primary action button
-        updateActionBtn = new TextView(this);
-        updateActionBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        updateActionBtn.setTypeface(SANS_MEDIUM);
-        updateActionBtn.setGravity(Gravity.CENTER);
-        updateActionBtn.setFocusable(true);
-        updateActionBtn.setClickable(true);
-        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(36)
-        );
-        btnLp.topMargin = dp(14);
-        updateActionBtn.setLayoutParams(btnLp);
-
-        final GradientDrawable btnNormal = createPillButtonBg(false);
-        final GradientDrawable btnFocused = createPillButtonBg(true);
-        updateActionBtn.setBackground(btnNormal);
-        updateActionBtn.setTextColor(0xEBFFFFFF);
-        updateActionBtn.setOnFocusChangeListener((v, hasFocus) -> {
-            updateActionBtn.setBackground(hasFocus ? btnFocused : btnNormal);
-            updateActionBtn.setTextColor(hasFocus ? Color.BLACK : 0xEBFFFFFF);
-        });
-        updateActionBtn.setOnClickListener(v -> onUpdateActionClicked());
+        updateActionBtn = createDropdownActionButton("Check for Updates", v -> onUpdateActionClicked());
         panel.addView(updateActionBtn);
 
         return panel;
     }
 
-    private void showUpdateDropdown() {
-        isUpdateDropdownOpen = true;
-        refreshUpdateDropdownContent();
-        if (updateNotesScroll != null) {
-            updateNotesScroll.scrollTo(0, 0);
+    private void toggleDropdown(int target) {
+        if (activeDropdown == target) {
+            closeActiveDropdown(true);
+            return;
         }
-        updateDropdown.animate().cancel();
-        updateDropdown.setVisibility(View.VISIBLE);
-        updateDropdown.setAlpha(0f);
-        updateDropdown.setTranslationY(-dp(8));
-        updateDropdown.animate()
+        if (activeDropdown != DROPDOWN_NONE) {
+            closeActiveDropdown(false);
+        }
+        activeDropdown = target;
+
+        final LinearLayout panel;
+        final TextView focusBtn;
+        if (target == DROPDOWN_BT) {
+            refreshBluetoothDropdownAsync();
+            if (btDevicesScroll != null) btDevicesScroll.scrollTo(0, 0);
+            panel = btDropdown;
+            focusBtn = btActionBtn;
+        } else if (target == DROPDOWN_WIFI) {
+            refreshWifiDropdownAsync();
+            panel = wifiDropdown;
+            focusBtn = wifiActionBtn;
+        } else {
+            refreshUpdateDropdownContent();
+            if (updateNotesScroll != null) updateNotesScroll.scrollTo(0, 0);
+            panel = updateDropdown;
+            focusBtn = updateActionBtn;
+        }
+
+        panel.animate().cancel();
+        panel.setVisibility(View.VISIBLE);
+        panel.setAlpha(0f);
+        panel.setTranslationY(-dp(8));
+        panel.animate()
             .alpha(1f)
             .translationY(0f)
             .setDuration(160)
             .setInterpolator(TEXT_INTERPOLATOR)
             .start();
-        updateActionBtn.requestFocus();
+        if (focusBtn != null) {
+            focusBtn.requestFocus();
+        }
     }
 
-    private void hideUpdateDropdown() {
-        if (!isUpdateDropdownOpen) return;
-        isUpdateDropdownOpen = false;
-        updateDropdown.animate().cancel();
-        updateDropdown.animate()
-            .alpha(0f)
-            .translationY(-dp(6))
-            .setDuration(130)
-            .setInterpolator(TEXT_INTERPOLATOR)
-            .withEndAction(() -> {
-                if (!isUpdateDropdownOpen) {
-                    updateDropdown.setVisibility(View.GONE);
-                }
-            })
-            .start();
-        if (updateButton != null) {
-            updateButton.requestFocus();
+    private void closeActiveDropdown(boolean restoreButtonFocus) {
+        final int prev = activeDropdown;
+        if (prev == DROPDOWN_NONE) return;
+        activeDropdown = DROPDOWN_NONE;
+
+        final LinearLayout panel = prev == DROPDOWN_BT
+            ? btDropdown
+            : (prev == DROPDOWN_WIFI ? wifiDropdown : updateDropdown);
+        final View ownerBtn = prev == DROPDOWN_BT
+            ? bluetoothButton
+            : (prev == DROPDOWN_WIFI ? wifiButton : updateButton);
+
+        if (panel != null) {
+            panel.animate().cancel();
+            panel.animate()
+                .alpha(0f)
+                .translationY(-dp(6))
+                .setDuration(130)
+                .setInterpolator(TEXT_INTERPOLATOR)
+                .withEndAction(() -> {
+                    if (activeDropdown != prev) {
+                        panel.setVisibility(View.GONE);
+                    }
+                })
+                .start();
+        }
+        if (restoreButtonFocus && ownerBtn != null) {
+            ownerBtn.requestFocus();
         }
     }
 
