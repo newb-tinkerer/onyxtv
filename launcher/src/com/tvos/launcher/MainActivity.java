@@ -122,7 +122,7 @@ public class MainActivity extends Activity {
     private boolean isDownloadingUpdate = false;
     private OtaUpdater.ReleaseInfo latestRelease = null;
     private long lastUpdateCheckMs = 0L;
-    private String installedVersionName = "0.1";
+    private String installedVersionName = "0.2";
     private boolean otaReceiverRegistered = false;
 
     private LinearLayout heroTextGroup;
