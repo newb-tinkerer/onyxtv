@@ -46,6 +46,7 @@ import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -107,7 +108,10 @@ public class MainActivity extends Activity {
 
     // OTA update dropdown UI & state
     private LinearLayout updateDropdown;
+    private TextView updateTitleView;
     private TextView updateVersionView;
+    private View updateDividerView;
+    private ScrollView updateNotesScroll;
     private TextView updateBodyView;
     private LinearLayout updateProgressGroup;
     private MiniBarView updateProgressBar;
@@ -118,7 +122,7 @@ public class MainActivity extends Activity {
     private boolean isDownloadingUpdate = false;
     private OtaUpdater.ReleaseInfo latestRelease = null;
     private long lastUpdateCheckMs = 0L;
-    private String installedVersionName = "1.2";
+    private String installedVersionName = "0.1";
     private boolean otaReceiverRegistered = false;
 
     private LinearLayout heroTextGroup;
@@ -447,13 +451,32 @@ public class MainActivity extends Activity {
                 }
                 return true;
             }
-            if (code == KeyEvent.KEYCODE_DPAD_LEFT
-                    || code == KeyEvent.KEYCODE_DPAD_RIGHT
-                    || code == KeyEvent.KEYCODE_DPAD_UP
-                    || code == KeyEvent.KEYCODE_DPAD_DOWN) {
-                // Keep focus cleanly trapped on the dropdown action button
-                if (updateActionBtn != null && !updateActionBtn.hasFocus()) {
-                    updateActionBtn.requestFocus();
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    boolean canScroll = updateNotesScroll != null
+                        && (updateNotesScroll.canScrollVertically(1) || updateNotesScroll.canScrollVertically(-1));
+                    if (updateActionBtn != null && updateActionBtn.hasFocus() && canScroll) {
+                        updateNotesScroll.requestFocus();
+                    } else if (updateNotesScroll != null && updateNotesScroll.hasFocus()) {
+                        updateNotesScroll.smoothScrollBy(0, -dp(44));
+                    }
+                }
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    if (updateNotesScroll != null && updateNotesScroll.hasFocus()) {
+                        if (updateNotesScroll.canScrollVertically(1)) {
+                            updateNotesScroll.smoothScrollBy(0, dp(44));
+                        } else if (updateActionBtn != null) {
+                            updateActionBtn.requestFocus();
+                        }
+                    } else if (updateActionBtn != null && !updateActionBtn.hasFocus()) {
+                        updateActionBtn.requestFocus();
+                    }
                 }
                 return true;
             }
@@ -849,7 +872,7 @@ public class MainActivity extends Activity {
         panel.setAlpha(0f);
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-            dp(320), ViewGroup.LayoutParams.WRAP_CONTENT
+            dp(356), ViewGroup.LayoutParams.WRAP_CONTENT
         );
         lp.gravity = Gravity.TOP | Gravity.END;
         lp.topMargin = dp(84);
@@ -863,40 +886,79 @@ public class MainActivity extends Activity {
         bg.setStroke(dp(1), 0x2EFFFFFF);
         panel.setBackground(bg);
 
-        // Header row: title + version badge
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
+        // Header title
+        updateTitleView = new TextView(this);
+        updateTitleView.setText("Software Update");
+        updateTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        updateTitleView.setTypeface(SANS_MEDIUM);
+        updateTitleView.setTextColor(Color.WHITE);
+        updateTitleView.setSingleLine(true);
+        panel.addView(updateTitleView);
 
-        TextView title = new TextView(this);
-        title.setText("Software Update");
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-        title.setTypeface(SANS_MEDIUM);
-        title.setTextColor(Color.WHITE);
-        title.setSingleLine(true);
-        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
+        // Explicit installed vs available version line
         updateVersionView = new TextView(this);
-        updateVersionView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        updateVersionView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         updateVersionView.setTypeface(SANS_MEDIUM);
-        updateVersionView.setTextColor(0xB8FFFFFF);
+        updateVersionView.setTextColor(0x99FFFFFF);
         updateVersionView.setSingleLine(true);
-        header.addView(updateVersionView);
+        LinearLayout.LayoutParams verLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        verLp.topMargin = dp(4);
+        panel.addView(updateVersionView, verLp);
 
-        panel.addView(header);
+        // Subtle divider before release notes
+        updateDividerView = new View(this);
+        updateDividerView.setBackgroundColor(0x18FFFFFF);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+        );
+        divLp.topMargin = dp(10);
+        divLp.bottomMargin = dp(10);
+        panel.addView(updateDividerView, divLp);
 
-        // Body / release notes
+        // Scrollable release notes area (D-pad scrollable when notes overflow)
+        final int maxNotesHeight = dp(148);
+        updateNotesScroll = new ScrollView(this) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxNotesHeight, MeasureSpec.AT_MOST));
+            }
+        };
+        updateNotesScroll.setFocusable(true);
+        updateNotesScroll.setVerticalScrollBarEnabled(true);
+        updateNotesScroll.setScrollbarFadingEnabled(false);
+        updateNotesScroll.setVerticalFadingEdgeEnabled(true);
+        updateNotesScroll.setFadingEdgeLength(dp(14));
+        updateNotesScroll.setPadding(dp(8), dp(6), dp(10), dp(6));
+
+        final GradientDrawable notesNormalBg = new GradientDrawable();
+        notesNormalBg.setShape(GradientDrawable.RECTANGLE);
+        notesNormalBg.setCornerRadius(dp(10));
+        notesNormalBg.setColor(Color.TRANSPARENT);
+
+        final GradientDrawable notesFocusedBg = new GradientDrawable();
+        notesFocusedBg.setShape(GradientDrawable.RECTANGLE);
+        notesFocusedBg.setCornerRadius(dp(10));
+        notesFocusedBg.setColor(0x10FFFFFF);
+        notesFocusedBg.setStroke(dp(1), 0x55FFFFFF);
+
+        updateNotesScroll.setBackground(notesNormalBg);
+        updateNotesScroll.setOnFocusChangeListener((v, hasFocus) ->
+            updateNotesScroll.setBackground(hasFocus ? notesFocusedBg : notesNormalBg)
+        );
+
         updateBodyView = new TextView(this);
         updateBodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         updateBodyView.setTypeface(SANS_REGULAR);
-        updateBodyView.setTextColor(0xA6FFFFFF);
-        updateBodyView.setLineSpacing(dp(2), 1.0f);
-        updateBodyView.setMaxLines(4);
-        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
+        updateBodyView.setTextColor(0xB8FFFFFF);
+        updateBodyView.setLineSpacing(dp(3), 1.0f);
+        updateNotesScroll.addView(updateBodyView, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        bodyLp.topMargin = dp(8);
-        panel.addView(updateBodyView, bodyLp);
+        ));
+        panel.addView(updateNotesScroll, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
 
         // Inline download progress block
         updateProgressGroup = new LinearLayout(this);
@@ -954,6 +1016,9 @@ public class MainActivity extends Activity {
     private void showUpdateDropdown() {
         isUpdateDropdownOpen = true;
         refreshUpdateDropdownContent();
+        if (updateNotesScroll != null) {
+            updateNotesScroll.scrollTo(0, 0);
+        }
         updateDropdown.animate().cancel();
         updateDropdown.setVisibility(View.VISIBLE);
         updateDropdown.setAlpha(0f);
@@ -992,7 +1057,8 @@ public class MainActivity extends Activity {
         // Keep updateActionBtn enabled at all times so Android TV never drops focus
         // onto another top-bar button while checking/downloading.
         if (latestRelease != null && latestRelease.isNewer) {
-            updateVersionView.setText("v" + installedVersionName + " → " + latestRelease.tagName);
+            updateTitleView.setText("Update Available");
+            updateVersionView.setText("Installed v" + installedVersionName + "  →  New " + latestRelease.tagName);
             updateVersionView.setTextColor(0xFF7CB8FF);
             updateBodyView.setText(latestRelease.summary);
             if (!isDownloadingUpdate) {
@@ -1001,7 +1067,8 @@ public class MainActivity extends Activity {
                 updateActionBtn.setAlpha(1f);
             }
         } else {
-            updateVersionView.setText("v" + installedVersionName);
+            updateTitleView.setText("Software Update");
+            updateVersionView.setText("Installed v" + installedVersionName + "  •  Up to date");
             updateVersionView.setTextColor(0x99FFFFFF);
             if (isCheckingUpdate) {
                 updateBodyView.setText("Checking GitHub for the latest release…");

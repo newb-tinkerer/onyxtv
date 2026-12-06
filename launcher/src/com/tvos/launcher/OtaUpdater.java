@@ -279,23 +279,32 @@ public class OtaUpdater {
 
     private static String formatReleaseSummary(String markdown) {
         if (markdown == null || markdown.trim().isEmpty()) {
-            return "Performance improvements and bug fixes.";
+            return "• Performance improvements and bug fixes";
         }
         StringBuilder out = new StringBuilder();
         int linesAdded = 0;
         for (String raw : markdown.split("\\r?\\n")) {
             String line = raw.trim();
-            if (line.isEmpty() || line.startsWith("#")) continue;
-            if (line.startsWith("- ") || line.startsWith("* ")) {
-                line = "• " + line.substring(2).trim();
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith("---")
+                    || line.startsWith("|") || line.startsWith("<") || line.startsWith(">")) {
+                continue;
             }
-            line = line.replace("**", "").replace("`", "");
+            // Strip common markdown list prefixes (-, *, •, 1.)
+            if (line.startsWith("- ") || line.startsWith("* ") || line.startsWith("• ")) {
+                line = line.substring(2).trim();
+            } else if (line.matches("^[0-9]+\\.\\s+.*")) {
+                line = line.replaceFirst("^[0-9]+\\.\\s+", "").trim();
+            }
+            // Strip inline markdown formatting
+            line = line.replace("**", "").replace("__", "").replace("`", "");
+            if (line.isEmpty()) continue;
+
             if (out.length() > 0) out.append('\n');
-            out.append(line);
+            out.append("• ").append(line);
             linesAdded++;
-            if (linesAdded >= 3) break;
+            if (linesAdded >= 24) break;
         }
-        return out.length() > 0 ? out.toString() : "Performance improvements and bug fixes.";
+        return out.length() > 0 ? out.toString() : "• Performance improvements and bug fixes";
     }
 
     private static void postCheck(CheckCallback cb, ReleaseInfo info, String err) {
