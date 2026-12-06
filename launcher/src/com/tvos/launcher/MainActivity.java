@@ -216,6 +216,7 @@ public class MainActivity extends Activity {
             if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                 Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
                 if (confirm != null) {
+                    closeActiveDropdown(false);
                     confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     try {
                         startActivity(confirm);
@@ -229,9 +230,12 @@ public class MainActivity extends Activity {
                 Toast.makeText(MainActivity.this, "OnyxTV updated", Toast.LENGTH_SHORT).show();
             } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
                 onOtaDownloadFinished("Update cancelled");
+                Toast.makeText(MainActivity.this, "Update cancelled", Toast.LENGTH_SHORT).show();
             } else {
                 String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
-                onOtaDownloadFinished(msg != null && !msg.isEmpty() ? msg : "Installation failed");
+                String err = msg != null && !msg.isEmpty() ? msg : "Installation failed";
+                onOtaDownloadFinished(err);
+                Toast.makeText(MainActivity.this, err, Toast.LENGTH_SHORT).show();
             }
         }
     };
