@@ -40,7 +40,7 @@ I wanted a dead-simple dark launcher that stays out of the way, shows basic syst
 - **RAM & Disk:** Live used/total readouts with thin usage bars.
 - **Bluetooth (`ᛒ 1`):** Shows how many Bluetooth devices are currently connected. Clicking it opens a dropdown with paired devices, live status, and a shortcut to **Remotes & Accessories**.
 - **Wi-Fi:** Shows connection state (slashed when offline). Clicking it opens a dropdown with the network name, IP address, signal strength, link speed, and a shortcut to **Network Settings**.
-- **OnyxTV Settings (sliders icon):** Opens a floating dropdown with **Clock Format** (`Auto` / `24h` / `12h`), **Remote Shortcuts** (remap any hardware remote button on any Android TV remote), **Hidden Apps** (restore hidden tiles), **Refresh Performance (`↻`)**, and **Software Update** (checks GitHub Releases in the background, highlights with a blue dot & ring when a new version is ready, and installs over-the-air via Android's `PackageInstaller`).
+- **OnyxTV Settings (sliders icon):** Opens a floating dropdown with **Clock Format** (`24h` / `12h`), **Remote Shortcuts** (remap any hardware remote button on any Android TV remote), **Hidden Apps** (restore hidden tiles), **Refresh Performance (`↻`)**, and **Software Update** (checks GitHub Releases in the background, highlights with a blue dot & ring when a new version is ready, and installs over-the-air via Android's `PackageInstaller`).
 - **Auto Localization:** Automatically matches Android TV's system language (`English`, `Română`, `Deutsch`, `Español`, `Français`, `Italiano`, defaulting to English for unsupported locales), including localized Force Stop automation.
 
 ---

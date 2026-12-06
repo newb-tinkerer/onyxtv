@@ -25,7 +25,6 @@ public final class OnyxPrefs {
     private static final String KEY_HIDDEN_APPS = "hidden_apps";
     private static final String KEY_BUTTON_MAP = "button_map_v2";
 
-    public static final int CLOCK_AUTO = 0;
     public static final int CLOCK_24H = 1;
     public static final int CLOCK_12H = 2;
 
@@ -39,8 +38,8 @@ public final class OnyxPrefs {
     }
 
     public static int getClockMode(Context ctx) {
-        int m = prefs(ctx).getInt(KEY_CLOCK_MODE, CLOCK_AUTO);
-        return (m >= CLOCK_AUTO && m <= CLOCK_12H) ? m : CLOCK_AUTO;
+        int m = prefs(ctx).getInt(KEY_CLOCK_MODE, CLOCK_24H);
+        return m == CLOCK_12H ? CLOCK_12H : CLOCK_24H;
     }
 
     public static void setClockMode(Context ctx, int mode) {

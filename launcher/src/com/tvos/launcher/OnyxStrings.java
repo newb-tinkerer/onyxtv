@@ -90,7 +90,6 @@ public final class OnyxStrings {
         en.put("wifi_action", "Network Settings");
         en.put("set_title", "OnyxTV Settings");
         en.put("set_clock", "Clock Format");
-        en.put("set_clock_auto", "Auto");
         en.put("set_clock_24", "24-hour");
         en.put("set_clock_12", "12-hour");
         en.put("set_lang", "Language");
@@ -217,7 +216,6 @@ public final class OnyxStrings {
         ro.put("wifi_action", "Setări Rețea");
         ro.put("set_title", "Setări OnyxTV");
         ro.put("set_clock", "Format Ceas");
-        ro.put("set_clock_auto", "Automat");
         ro.put("set_clock_24", "24 ore");
         ro.put("set_clock_12", "12 ore");
         ro.put("set_lang", "Limbă");
@@ -344,7 +342,6 @@ public final class OnyxStrings {
         de.put("wifi_action", "Netzwerkeinstellungen");
         de.put("set_title", "OnyxTV Einstellungen");
         de.put("set_clock", "Uhrzeitformat");
-        de.put("set_clock_auto", "Auto");
         de.put("set_clock_24", "24 Stunden");
         de.put("set_clock_12", "12 Stunden");
         de.put("set_lang", "Sprache");
@@ -471,7 +468,6 @@ public final class OnyxStrings {
         es.put("wifi_action", "Ajustes de Red");
         es.put("set_title", "Ajustes de OnyxTV");
         es.put("set_clock", "Formato de Reloj");
-        es.put("set_clock_auto", "Auto");
         es.put("set_clock_24", "24 horas");
         es.put("set_clock_12", "12 horas");
         es.put("set_lang", "Idioma");
@@ -598,7 +594,6 @@ public final class OnyxStrings {
         fr.put("wifi_action", "Paramètres Réseau");
         fr.put("set_title", "Paramètres OnyxTV");
         fr.put("set_clock", "Format d'horloge");
-        fr.put("set_clock_auto", "Auto");
         fr.put("set_clock_24", "24 heures");
         fr.put("set_clock_12", "12 heures");
         fr.put("set_lang", "Langue");
@@ -725,7 +720,6 @@ public final class OnyxStrings {
         it.put("wifi_action", "Impostazioni Rete");
         it.put("set_title", "Impostazioni OnyxTV");
         it.put("set_clock", "Formato Orologio");
-        it.put("set_clock_auto", "Auto");
         it.put("set_clock_24", "24 ore");
         it.put("set_clock_12", "12 ore");
         it.put("set_lang", "Lingua");

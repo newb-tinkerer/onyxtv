@@ -35,7 +35,6 @@ import android.os.Looper;
 import android.os.StatFs;
 import android.provider.Settings;
 import android.text.TextUtils;
-import android.text.format.DateFormat;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -2240,7 +2239,7 @@ public class MainActivity extends Activity {
 
     private void cycleClockMode(int delta) {
         int cur = OnyxPrefs.getClockMode(this);
-        int next = (cur + delta + 3) % 3;
+        int next = cur == OnyxPrefs.CLOCK_24H ? OnyxPrefs.CLOCK_12H : OnyxPrefs.CLOCK_24H;
         OnyxPrefs.setClockMode(this, next);
         lastTimeStr = "";
         lastAmPmStr = "";
@@ -2384,9 +2383,9 @@ public class MainActivity extends Activity {
         }
         if (clockRow != null) {
             int mode = OnyxPrefs.getClockMode(this);
-            String modeLabel = mode == OnyxPrefs.CLOCK_24H
-                ? str("set_clock_24")
-                : (mode == OnyxPrefs.CLOCK_12H ? str("set_clock_12") : str("set_clock_auto"));
+            String modeLabel = mode == OnyxPrefs.CLOCK_12H
+                ? str("set_clock_12")
+                : str("set_clock_24");
             clockRow.valueView.setText("‹ " + modeLabel + " ›");
         }
         if (remoteShortcutsRow != null) {
@@ -2525,9 +2524,7 @@ public class MainActivity extends Activity {
     // --- LIVE STATUS UPDATES ---
     private void updateClock() {
         Date now = new Date();
-        int mode = OnyxPrefs.getClockMode(this);
-        boolean use24 = mode == OnyxPrefs.CLOCK_24H
-            || (mode == OnyxPrefs.CLOCK_AUTO && DateFormat.is24HourFormat(this));
+        boolean use24 = OnyxPrefs.getClockMode(this) == OnyxPrefs.CLOCK_24H;
 
         String t = use24 ? timeFmt24.format(now) : timeFmt12.format(now);
         String amPm = use24 ? "" : amPmFmt.format(now).toUpperCase(Locale.US);
