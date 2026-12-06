@@ -20,6 +20,9 @@ bash "$SCRIPT_DIR/build.sh"
 echo "==> Installing APK to TV..."
 run_adb install -r "$APK_PATH"
 
+echo "==> AOT-compiling OnyxTV to native code..."
+run_adb shell cmd package compile -m speed -f "$PKG" || true
+
 echo "==> Granting permissions (BLUETOOTH_CONNECT, WRITE_SECURE_SETTINGS)..."
 run_adb shell pm grant "$PKG" android.permission.BLUETOOTH_CONNECT
 run_adb shell pm grant "$PKG" android.permission.WRITE_SECURE_SETTINGS

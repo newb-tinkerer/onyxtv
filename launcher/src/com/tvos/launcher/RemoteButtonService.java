@@ -41,6 +41,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * AccessibilityService running in OnyxTV's process.
@@ -66,17 +69,26 @@ public class RemoteButtonService extends AccessibilityService {
     private static volatile RemoteButtonService instance;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(() -> {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            r.run();
+        }, "OnyxTV-ResetBg");
+        return t;
+    });
+    private final AtomicBoolean inspectionInFlight = new AtomicBoolean(false);
     private final Queue<AppTarget> forceStopQueue = new ArrayDeque<>();
     private ResetCallback resetCallback;
-    private int state = STATE_IDLE;
+    private volatile int state = STATE_IDLE;
     private int stoppedCount = 0;
-    private AppTarget currentTarget = null;
+    private volatile AppTarget currentTarget = null;
     private long availMemBefore = 0L;
-    private long lastActionTimeMs = 0L;
+    private volatile long lastActionTimeMs = 0L;
 
     // Pure Onyx fullscreen overlay shown while Force Stop runs underneath
     private WindowManager windowManager;
     private FrameLayout overlayRoot;
+    private LinearLayout overlayCenter;
     private TextView overlayStatusView;
     private ObjectAnimator spinnerAnim;
 
@@ -134,6 +146,7 @@ public class RemoteButtonService extends AccessibilityService {
             instance = null;
         }
         cancelAll();
+        bgExecutor.shutdownNow();
         super.onDestroy();
     }
 
@@ -162,7 +175,7 @@ public class RemoteButtonService extends AccessibilityService {
             forceStopQueue.clear();
 
             showOverlay("Clearing background memory…", () -> {
-                new Thread(() -> {
+                bgExecutor.execute(() -> {
                     ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
                     long availBefore = 0L;
                     if (am != null) {
@@ -177,9 +190,10 @@ public class RemoteButtonService extends AccessibilityService {
                         PackageManager pm = getPackageManager();
                         String selfPkg = getPackageName();
 
-                        // 1. Kill cached background processes across installed apps
+                        // 1. Kill cached background processes across non-stopped installed apps
                         List<ApplicationInfo> installed = pm.getInstalledApplications(0);
                         for (ApplicationInfo app : installed) {
+                            if ((app.flags & ApplicationInfo.FLAG_STOPPED) != 0) continue;
                             String pkg = app.packageName;
                             if (pkg == null || pkg.equals(selfPkg)) continue;
                             if (pkg.equals("android")
@@ -241,7 +255,7 @@ public class RemoteButtonService extends AccessibilityService {
                             advanceQueue();
                         }
                     });
-                }).start();
+                });
             });
         });
     }
@@ -259,74 +273,81 @@ public class RemoteButtonService extends AccessibilityService {
         lastActionTimeMs = 0L;
         updateOverlayStatus("Stopping " + next.label + "…");
 
-        try {
-            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-            i.setData(Uri.parse("package:" + next.pkg));
-            // CLEAR_TASK ensures Android TV never reuses a stale App Info screen from a previous app
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                | Intent.FLAG_ACTIVITY_CLEAR_TASK
-                | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-            startActivity(i);
-            handler.postDelayed(stepTimeout, 2400);
-        } catch (Exception e) {
-            Log.e(TAG, "Failed opening App Info for " + next.pkg, e);
-            advanceQueue();
-        }
+        handler.postDelayed(stepTimeout, 2400);
+        bgExecutor.execute(() -> {
+            try {
+                Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                i.setData(Uri.parse("package:" + next.pkg));
+                // CLEAR_TASK ensures Android TV never reuses a stale App Info screen from a previous app
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                    | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                startActivity(i);
+            } catch (Exception e) {
+                Log.e(TAG, "Failed opening App Info for " + next.pkg, e);
+                handler.post(this::advanceQueue);
+            }
+        });
     }
 
     private void finishResetFlow() {
         handler.removeCallbacks(stepTimeout);
         state = STATE_IDLE;
 
-        // Return cleanly to OnyxTV underneath the overlay before fading it out
-        Intent home = new Intent(this, MainActivity.class);
-        home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-            | Intent.FLAG_ACTIVITY_SINGLE_TOP
-            | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-            | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-        startActivity(home);
-
         final int finalStopped = stoppedCount;
         final ResetCallback cb = resetCallback;
         resetCallback = null;
 
+        // Return cleanly to OnyxTV underneath the overlay on bgExecutor so the spinner UI thread never stalls
+        bgExecutor.execute(() -> {
+            Intent home = new Intent(this, MainActivity.class);
+            home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            startActivity(home);
+        });
+
+        // Allow MainActivity to finish resuming & regain top-app priority before fading out
         handler.postDelayed(() -> {
-            long freedMb = 0L;
-            try {
-                ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-                if (am != null) {
-                    ActivityManager.MemoryInfo after = new ActivityManager.MemoryInfo();
-                    am.getMemoryInfo(after);
-                    long delta = after.availMem - availMemBefore;
-                    if (delta > 0) {
-                        freedMb = Math.round(delta / (1024.0 * 1024.0));
+            bgExecutor.execute(() -> {
+                long freedMb = 0L;
+                try {
+                    ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+                    if (am != null) {
+                        ActivityManager.MemoryInfo after = new ActivityManager.MemoryInfo();
+                        am.getMemoryInfo(after);
+                        long delta = after.availMem - availMemBefore;
+                        if (delta > 0) {
+                            freedMb = Math.round(delta / (1024.0 * 1024.0));
+                        }
                     }
-                }
-            } catch (Exception ignored) {}
+                } catch (Exception ignored) {}
 
-            final long finalFreedMb = freedMb;
-            fadeOutAndRemoveOverlay(() -> {
-                String msg;
-                if (finalStopped > 0 && finalFreedMb >= 5) {
-                    msg = "Force stopped " + finalStopped + (finalStopped == 1 ? " app" : " apps")
-                        + " • Freed " + finalFreedMb + " MB";
-                } else if (finalStopped > 0) {
-                    msg = "Force stopped " + finalStopped + (finalStopped == 1 ? " app" : " apps");
-                } else if (finalFreedMb >= 5) {
-                    msg = "Processes cleared • Freed " + finalFreedMb + " MB";
-                } else {
-                    msg = "All apps stopped • Performance refreshed";
-                }
-                Toast.makeText(RemoteButtonService.this, msg, Toast.LENGTH_SHORT).show();
+                final long finalFreedMb = freedMb;
+                handler.post(() -> fadeOutAndRemoveOverlay(() -> {
+                    String msg;
+                    if (finalStopped > 0 && finalFreedMb >= 5) {
+                        msg = "Force stopped " + finalStopped + (finalStopped == 1 ? " app" : " apps")
+                            + " • Freed " + finalFreedMb + " MB";
+                    } else if (finalStopped > 0) {
+                        msg = "Force stopped " + finalStopped + (finalStopped == 1 ? " app" : " apps");
+                    } else if (finalFreedMb >= 5) {
+                        msg = "Processes cleared • Freed " + finalFreedMb + " MB";
+                    } else {
+                        msg = "All apps stopped • Performance refreshed";
+                    }
+                    Toast.makeText(RemoteButtonService.this, msg, Toast.LENGTH_SHORT).show();
 
-                if (cb != null) {
-                    cb.onComplete(finalStopped, finalFreedMb);
-                }
+                    if (cb != null) {
+                        cb.onComplete(finalStopped, finalFreedMb);
+                    }
+                }));
             });
-        }, 260);
+        }, 450);
     }
 
-    // --- PURE ONYX ACCESSIBILITY OVERLAY (60fps hardware-layered fade) ---
+    // --- PURE ONYX ACCESSIBILITY OVERLAY (zero-FBO 60fps fade & hardware-cached spinner) ---
     private void showOverlay(String initialStatus, Runnable onVisible) {
         if (windowManager == null) {
             windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
@@ -337,12 +358,23 @@ public class RemoteButtonService extends AccessibilityService {
         }
         removeOverlayImmediate();
 
-        overlayRoot = new FrameLayout(this);
+        // hasOverlappingRendering() = false avoids allocating a 1080p offscreen FBO on Mali-G31
+        // during both fade-in and fade-out, keeping fades locked at 60fps.
+        overlayRoot = new FrameLayout(this) {
+            @Override
+            public boolean hasOverlappingRendering() {
+                return false;
+            }
+        };
         overlayRoot.setBackgroundColor(0xFF0A0B0F);
         overlayRoot.setAlpha(0f);
-        overlayRoot.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
-        LinearLayout center = new LinearLayout(this);
+        LinearLayout center = new LinearLayout(this) {
+            @Override
+            public boolean hasOverlappingRendering() {
+                return false;
+            }
+        };
         center.setOrientation(LinearLayout.VERTICAL);
         center.setGravity(Gravity.CENTER);
         center.setScaleX(0.96f);
@@ -353,13 +385,14 @@ public class RemoteButtonService extends AccessibilityService {
         centerLp.gravity = Gravity.CENTER;
 
         SpinnerRingView spinner = new SpinnerRingView(this);
+        spinner.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         int spinSize = dp(46);
         LinearLayout.LayoutParams spinLp = new LinearLayout.LayoutParams(spinSize, spinSize);
         spinLp.bottomMargin = dp(20);
         center.addView(spinner, spinLp);
 
         spinnerAnim = ObjectAnimator.ofFloat(spinner, "rotation", 0f, 360f);
-        spinnerAnim.setDuration(900);
+        spinnerAnim.setDuration(1300);
         spinnerAnim.setRepeatCount(ValueAnimator.INFINITE);
         spinnerAnim.setInterpolator(new LinearInterpolator());
         spinnerAnim.start();
@@ -380,19 +413,23 @@ public class RemoteButtonService extends AccessibilityService {
         overlayStatusView.setTextColor(0x8AFFFFFF);
         overlayStatusView.setLetterSpacing(0.02f);
         overlayStatusView.setGravity(Gravity.CENTER);
+        overlayStatusView.setSingleLine(true);
+        // Fixed width prevents setText() status updates from triggering full-overlay relayouts
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            dp(420), ViewGroup.LayoutParams.WRAP_CONTENT
         );
         stLp.topMargin = dp(6);
         center.addView(overlayStatusView, stLp);
 
+        overlayCenter = center;
         overlayRoot.addView(center, centerLp);
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
@@ -431,31 +468,48 @@ public class RemoteButtonService extends AccessibilityService {
 
     private void fadeOutAndRemoveOverlay(Runnable onDone) {
         final FrameLayout rootToRemove = overlayRoot;
+        final LinearLayout centerToFade = overlayCenter;
         if (rootToRemove == null) {
             if (onDone != null) onDone.run();
             return;
         }
         overlayRoot = null;
+        overlayCenter = null;
         overlayStatusView = null;
 
-        rootToRemove.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-        rootToRemove.animate()
-            .alpha(0f)
-            .setDuration(260)
-            .setInterpolator(new DecelerateInterpolator(1.5f))
-            .withEndAction(() -> {
-                if (spinnerAnim != null) {
-                    spinnerAnim.cancel();
-                    spinnerAnim = null;
-                }
-                try {
-                    if (windowManager != null) {
-                        windowManager.removeView(rootToRemove);
-                    }
-                } catch (Exception ignored) {}
-                if (onDone != null) onDone.run();
-            })
-            .start();
+        Runnable fadeBackdrop = () -> {
+            // Stop spinner before backdrop fade so the fullscreen fade runs 100% on RenderThread
+            if (spinnerAnim != null) {
+                spinnerAnim.cancel();
+                spinnerAnim = null;
+            }
+            rootToRemove.animate()
+                .alpha(0f)
+                .setDuration(220)
+                .setInterpolator(new DecelerateInterpolator(1.5f))
+                .withEndAction(() -> {
+                    try {
+                        if (windowManager != null) {
+                            windowManager.removeView(rootToRemove);
+                        }
+                    } catch (Exception ignored) {}
+                    if (onDone != null) onDone.run();
+                })
+                .start();
+        };
+
+        if (centerToFade != null) {
+            centerToFade.animate()
+                .alpha(0f)
+                .scaleX(0.96f)
+                .scaleY(0.96f)
+                .setDuration(100)
+                .setInterpolator(new DecelerateInterpolator(1.5f))
+                .withEndAction(fadeBackdrop)
+                .start();
+        } else {
+            fadeBackdrop.run();
+        }
     }
 
     private void removeOverlayImmediate() {
@@ -470,61 +524,74 @@ public class RemoteButtonService extends AccessibilityService {
                 }
             } catch (Exception ignored) {}
             overlayRoot = null;
+            overlayCenter = null;
             overlayStatusView = null;
         }
     }
 
-    // --- ACCESSIBILITY FORCE-STOP AUTOMATION ---
+    // --- ACCESSIBILITY FORCE-STOP AUTOMATION (offloaded to bgExecutor so spinner stays 60fps) ---
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if ((state != STATE_WAIT_APP_INFO && state != STATE_WAIT_CONFIRM) || event == null) return;
+        final int curState = state;
+        if ((curState != STATE_WAIT_APP_INFO && curState != STATE_WAIT_CONFIRM) || event == null) return;
         CharSequence pkgCs = event.getPackageName();
         if (pkgCs == null || !PKG_TV_SETTINGS.equals(pkgCs.toString())) return;
 
-        long now = System.currentTimeMillis();
+        final long now = System.currentTimeMillis();
         if (now - lastActionTimeMs < 160) return;
 
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null) return;
+        // Avoid queuing overlapping cross-process AccessibilityNodeInfo tree queries
+        if (!inspectionInFlight.compareAndSet(false, true)) return;
 
-        try {
-            if (state == STATE_WAIT_APP_INFO) {
-                // Guard: confirm the displayed App Info screen matches our current target package
-                if (currentTarget != null && findExactTextNode(root, currentTarget.pkg) == null
-                        && findExactTextNode(root, currentTarget.label) == null) {
-                    return;
-                }
-                AccessibilityNodeInfo forceStopNode = findExactTextNode(root, "Force stop");
-                if (forceStopNode != null) {
-                    AccessibilityNodeInfo target = findClickableAncestor(forceStopNode);
-                    if (!forceStopNode.isEnabled() || target == null || !target.isEnabled() || !target.isFocusable()) {
-                        lastActionTimeMs = now;
-                        advanceQueue();
-                        return;
+        final AppTarget targetSnapshot = currentTarget;
+        bgExecutor.execute(() -> {
+            try {
+                if (state != curState) return;
+                AccessibilityNodeInfo root = getRootInActiveWindow();
+                if (root == null) return;
+
+                try {
+                    if (curState == STATE_WAIT_APP_INFO) {
+                        // Guard: confirm the displayed App Info screen matches our current target package
+                        if (targetSnapshot != null && findExactTextNode(root, targetSnapshot.pkg) == null
+                                && findExactTextNode(root, targetSnapshot.label) == null) {
+                            return;
+                        }
+                        AccessibilityNodeInfo forceStopNode = findExactTextNode(root, "Force stop");
+                        if (forceStopNode != null) {
+                            AccessibilityNodeInfo target = findClickableAncestor(forceStopNode);
+                            if (!forceStopNode.isEnabled() || target == null || !target.isEnabled() || !target.isFocusable()) {
+                                lastActionTimeMs = System.currentTimeMillis();
+                                handler.post(this::advanceQueue);
+                                return;
+                            }
+                            lastActionTimeMs = System.currentTimeMillis();
+                            state = STATE_WAIT_CONFIRM;
+                            handler.removeCallbacks(stepTimeout);
+                            handler.postDelayed(stepTimeout, 1800);
+                            target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                        }
+                    } else if (curState == STATE_WAIT_CONFIRM) {
+                        AccessibilityNodeInfo okNode = findExactTextNode(root, "OK");
+                        if (okNode != null) {
+                            AccessibilityNodeInfo target = findClickableAncestor(okNode);
+                            if (target != null && target.isEnabled()) {
+                                lastActionTimeMs = System.currentTimeMillis();
+                                stoppedCount++;
+                                state = STATE_PREPARING; // pause event handling while advancing
+                                handler.removeCallbacks(stepTimeout);
+                                target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                handler.postDelayed(this::advanceQueue, 240);
+                            }
+                        }
                     }
-                    lastActionTimeMs = now;
-                    state = STATE_WAIT_CONFIRM;
-                    handler.removeCallbacks(stepTimeout);
-                    handler.postDelayed(stepTimeout, 1800);
-                    target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                } finally {
+                    root.recycle();
                 }
-            } else if (state == STATE_WAIT_CONFIRM) {
-                AccessibilityNodeInfo okNode = findExactTextNode(root, "OK");
-                if (okNode != null) {
-                    AccessibilityNodeInfo target = findClickableAncestor(okNode);
-                    if (target != null && target.isEnabled()) {
-                        lastActionTimeMs = now;
-                        stoppedCount++;
-                        state = STATE_PREPARING; // pause event handling while advancing
-                        handler.removeCallbacks(stepTimeout);
-                        target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-                        handler.postDelayed(this::advanceQueue, 240);
-                    }
-                }
+            } finally {
+                inspectionInFlight.set(false);
             }
-        } finally {
-            root.recycle();
-        }
+        });
     }
 
     private AccessibilityNodeInfo findExactTextNode(AccessibilityNodeInfo root, String exactText) {
@@ -626,14 +693,18 @@ public class RemoteButtonService extends AccessibilityService {
         }
 
         @Override
-        protected void onDraw(Canvas canvas) {
-            float w = getWidth();
-            float h = getHeight();
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w <= 0 || h <= 0) return;
             float stroke = Math.max(3f, Math.min(w, h) * 0.085f);
             trackPaint.setStrokeWidth(stroke);
             arcPaint.setStrokeWidth(stroke);
             float pad = stroke * 0.7f;
             oval.set(pad, pad, w - pad, h - pad);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
             canvas.drawOval(oval, trackPaint);
             canvas.drawArc(oval, -90f, 105f, false, arcPaint);
         }

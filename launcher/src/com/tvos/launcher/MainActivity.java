@@ -62,6 +62,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * OnyxTV v2.0 home activity.
@@ -72,6 +74,9 @@ public class MainActivity extends Activity {
 
     private static final DecelerateInterpolator TEXT_INTERPOLATOR = new DecelerateInterpolator();
     private static final int PAGE_PAD_H_DP = 52;
+    private static final Typeface SANS_LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL);
+    private static final Typeface SANS_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private static final Typeface SANS_REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
 
     private AmbientBackdropView backdrop;
     private TextView dateView;
@@ -98,11 +103,19 @@ public class MainActivity extends Activity {
     private FrameLayout dockHost;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor(r -> new Thread(() -> {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+        r.run();
+    }, "OnyxTV-MainBg"));
     private final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.getDefault());
     private final SimpleDateFormat dateFmt = new SimpleDateFormat("EEEE, MMM d", Locale.getDefault());
 
     private final List<AppCardView> appCards = new ArrayList<>();
+    private final List<String> lastLoadedPackages = new ArrayList<>();
     private String lastSpotlightPkg = "";
+    private String lastTimeStr = "";
+    private String lastDateStr = "";
+    private volatile boolean isActivityDestroyed = false;
 
     // Previous CPU samples for accurate delta utilization
     private long prevCpuTotal = -1;
@@ -129,7 +142,7 @@ public class MainActivity extends Activity {
     private final BroadcastReceiver bluetoothReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            updateBluetoothStatus();
+            updateBluetoothStatusAsync();
         }
     };
     private boolean btReceiverRegistered = false;
@@ -138,10 +151,10 @@ public class MainActivity extends Activity {
         @Override
         public void run() {
             updateClock();
-            updateSystemStats();
+            updateSystemStatsAsync();
             updateWifiStatus();
-            updateBluetoothStatus();
-            refreshRunningDots();
+            updateBluetoothStatusAsync();
+            refreshRunningDotsAsync();
             handler.postDelayed(this, 4000);
         }
     };
@@ -149,6 +162,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // AmbientBackdropView is opaque and fills the screen; remove window background overdraw
+        getWindow().setBackgroundDrawable(null);
 
         FrameLayout root = new FrameLayout(this);
         root.setLayoutParams(new FrameLayout.LayoutParams(
@@ -264,20 +279,24 @@ public class MainActivity extends Activity {
         heroLp.bottomMargin = dp(24);
         heroArea.setLayoutParams(heroLp);
 
-        heroTextGroup = new LinearLayout(this);
+        heroTextGroup = new LinearLayout(this) {
+            @Override
+            public boolean hasOverlappingRendering() {
+                return false;
+            }
+        };
         heroTextGroup.setOrientation(LinearLayout.VERTICAL);
 
         spotlightTitle = new TextView(this);
         spotlightTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f);
-        spotlightTitle.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        spotlightTitle.setTypeface(SANS_LIGHT);
         spotlightTitle.setTextColor(Color.WHITE);
         spotlightTitle.setLetterSpacing(-0.02f);
-        spotlightTitle.setShadowLayer(18f, 0f, 4f, 0x66000000);
         heroTextGroup.addView(spotlightTitle);
 
         spotlightSubtitle = new TextView(this);
         spotlightSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        spotlightSubtitle.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        spotlightSubtitle.setTypeface(SANS_REGULAR);
         spotlightSubtitle.setTextColor(0x9EFFFFFF);
         spotlightSubtitle.setLetterSpacing(0.03f);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
@@ -304,10 +323,10 @@ public class MainActivity extends Activity {
         setContentView(root);
 
         updateClock();
-        updateSystemStats();
+        updateSystemStatsAsync();
         updateWifiStatus();
-        updateBluetoothStatus();
-        loadApps();
+        updateBluetoothStatusAsync();
+        loadAppsAsync();
     }
 
     @Override
@@ -315,13 +334,13 @@ public class MainActivity extends Activity {
         super.onResume();
         registerBluetoothReceiver();
         updateClock();
-        updateSystemStats();
+        updateSystemStatsAsync();
         updateWifiStatus();
-        updateBluetoothStatus();
+        updateBluetoothStatusAsync();
         handler.removeCallbacks(statusTicker);
-        // Prime CPU delta quickly after 600ms, then tick every 4s
-        handler.postDelayed(statusTicker, 600);
-        loadApps();
+        // Prime CPU delta after return/overlay transitions settle, then tick every 4s
+        handler.postDelayed(statusTicker, 1500);
+        loadAppsAsync();
     }
 
     @Override
@@ -329,6 +348,14 @@ public class MainActivity extends Activity {
         super.onPause();
         handler.removeCallbacks(statusTicker);
         unregisterBluetoothReceiver();
+    }
+
+    @Override
+    protected void onDestroy() {
+        isActivityDestroyed = true;
+        handler.removeCallbacksAndMessages(null);
+        bgExecutor.shutdownNow();
+        super.onDestroy();
     }
 
     @Override
@@ -408,10 +435,13 @@ public class MainActivity extends Activity {
         iconLp.gravity = Gravity.CENTER;
         btn.addView(boostIcon, iconLp);
 
-        applyCircleButtonBg(btn, false);
+        final GradientDrawable normalBg = createCircleButtonBg(false);
+        final GradientDrawable focusedBg = createCircleButtonBg(true);
+        btn.setBackground(normalBg);
         btn.setOnFocusChangeListener((v, hasFocus) -> {
-            applyCircleButtonBg(btn, hasFocus);
+            btn.setBackground(hasFocus ? focusedBg : normalBg);
             boostIcon.setTint(hasFocus ? Color.BLACK : 0xEBFFFFFF);
+            btn.animate().cancel();
             btn.animate()
                 .scaleX(hasFocus ? 1.08f : 1f)
                 .scaleY(hasFocus ? 1.08f : 1f)
@@ -430,19 +460,11 @@ public class MainActivity extends Activity {
         if (isCleaning) return;
         isCleaning = true;
 
-        boostIcon.animate().cancel();
-        boostIcon.setRotation(0f);
-        boostIcon.animate()
-            .rotation(360f)
-            .setDuration(520)
-            .setInterpolator(TEXT_INTERPOLATOR)
-            .start();
-
         // Preferred path: seamless Pure Onyx overlay + full Force Stop via RemoteButtonService
         if (RemoteButtonService.isReady()) {
             boolean started = RemoteButtonService.triggerPerformanceReset((stoppedCount, freedMb) -> {
-                updateSystemStats();
-                refreshRunningDots();
+                updateSystemStatsAsync();
+                refreshRunningDotsAsync();
                 isCleaning = false;
             });
             if (started) {
@@ -450,7 +472,14 @@ public class MainActivity extends Activity {
             }
         }
 
-        // Fallback if accessibility service is disabled: silent background sweep only
+        // Fallback if accessibility service is disabled: spin icon & silent background sweep
+        boostIcon.animate().cancel();
+        boostIcon.setRotation(0f);
+        boostIcon.animate()
+            .rotation(360f)
+            .setDuration(520)
+            .setInterpolator(TEXT_INTERPOLATOR)
+            .start();
         new Thread(() -> {
             ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
             long availBefore = 0L;
@@ -491,7 +520,7 @@ public class MainActivity extends Activity {
             }
             final long finalFreed = freedMb;
             handler.post(() -> {
-                updateSystemStats();
+                updateSystemStatsAsync();
                 String msg = finalFreed >= 5
                     ? "Processes cleared • Freed " + finalFreed + " MB"
                     : "Background processes cleared";
@@ -523,12 +552,15 @@ public class MainActivity extends Activity {
         bluetoothCountView.setSingleLine(true);
         btn.addView(bluetoothCountView);
 
-        applyPillButtonBg(btn, false);
+        final GradientDrawable normalBg = createPillButtonBg(false);
+        final GradientDrawable focusedBg = createPillButtonBg(true);
+        btn.setBackground(normalBg);
         btn.setOnFocusChangeListener((v, hasFocus) -> {
-            applyPillButtonBg(btn, hasFocus);
+            btn.setBackground(hasFocus ? focusedBg : normalBg);
             int tint = hasFocus ? Color.BLACK : 0xEBFFFFFF;
             bluetoothIcon.setTint(tint);
             bluetoothCountView.setTextColor(tint);
+            btn.animate().cancel();
             btn.animate()
                 .scaleX(hasFocus ? 1.08f : 1f)
                 .scaleY(hasFocus ? 1.08f : 1f)
@@ -543,7 +575,7 @@ public class MainActivity extends Activity {
         return btn;
     }
 
-    private void applyPillButtonBg(View v, boolean focused) {
+    private GradientDrawable createPillButtonBg(boolean focused) {
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.RECTANGLE);
         bg.setCornerRadius(dp(19));
@@ -553,7 +585,7 @@ public class MainActivity extends Activity {
             bg.setColor(0x16FFFFFF);
             bg.setStroke(dp(1), 0x24FFFFFF);
         }
-        v.setBackground(bg);
+        return bg;
     }
 
     private void openBluetoothPairing() {
@@ -599,10 +631,13 @@ public class MainActivity extends Activity {
         iconLp.gravity = Gravity.CENTER;
         btn.addView(wifiIcon, iconLp);
 
-        applyCircleButtonBg(btn, false);
+        final GradientDrawable normalBg = createCircleButtonBg(false);
+        final GradientDrawable focusedBg = createCircleButtonBg(true);
+        btn.setBackground(normalBg);
         btn.setOnFocusChangeListener((v, hasFocus) -> {
-            applyCircleButtonBg(btn, hasFocus);
+            btn.setBackground(hasFocus ? focusedBg : normalBg);
             wifiIcon.setTint(hasFocus ? Color.BLACK : 0xEBFFFFFF);
+            btn.animate().cancel();
             btn.animate()
                 .scaleX(hasFocus ? 1.08f : 1f)
                 .scaleY(hasFocus ? 1.08f : 1f)
@@ -617,7 +652,7 @@ public class MainActivity extends Activity {
         return btn;
     }
 
-    private void applyCircleButtonBg(View v, boolean focused) {
+    private GradientDrawable createCircleButtonBg(boolean focused) {
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
         if (focused) {
@@ -626,7 +661,7 @@ public class MainActivity extends Activity {
             bg.setColor(0x16FFFFFF);
             bg.setStroke(dp(1), 0x24FFFFFF);
         }
-        v.setBackground(bg);
+        return bg;
     }
 
     private void openWifiSettings() {
@@ -644,45 +679,67 @@ public class MainActivity extends Activity {
     // --- LIVE STATUS UPDATES ---
     private void updateClock() {
         Date now = new Date();
-        clockView.setText(timeFmt.format(now));
-        dateView.setText(dateFmt.format(now));
+        String t = timeFmt.format(now);
+        String d = dateFmt.format(now);
+        if (!t.equals(lastTimeStr)) {
+            lastTimeStr = t;
+            clockView.setText(t);
+        }
+        if (!d.equals(lastDateStr)) {
+            lastDateStr = d;
+            dateView.setText(d);
+        }
     }
 
-    private void updateSystemStats() {
-        // 1. CPU
-        int cpuPct = readCpuPercent();
-        if (cpuPct >= 0) {
-            cpuMetric.update(cpuPct + "%", cpuPct / 100f);
-        } else {
-            cpuMetric.update("--", 0f);
-        }
+    private void updateSystemStatsAsync() {
+        if (isActivityDestroyed) return;
+        bgExecutor.execute(() -> {
+            // 1. CPU
+            final int cpuPct = readCpuPercent();
+            final String cpuText = cpuPct >= 0 ? (cpuPct + "%") : "--";
+            final float cpuRatio = cpuPct >= 0 ? (cpuPct / 100f) : 0f;
 
-        // 2. RAM
-        try {
-            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-            am.getMemoryInfo(mi);
-            double totalGb = mi.totalMem / (1024.0 * 1024.0 * 1024.0);
-            double usedGb = (mi.totalMem - mi.availMem) / (1024.0 * 1024.0 * 1024.0);
-            float ratio = mi.totalMem > 0 ? (float) ((mi.totalMem - mi.availMem) / (double) mi.totalMem) : 0f;
-            ramMetric.update(String.format(Locale.US, "%.1f/%.1fG", usedGb, totalGb), ratio);
-        } catch (Exception ignored) {
-            ramMetric.update("--", 0f);
-        }
+            // 2. RAM
+            String ramText = "--";
+            float ramRatio = 0f;
+            try {
+                ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                if (am != null) {
+                    am.getMemoryInfo(mi);
+                    double totalGb = mi.totalMem / (1024.0 * 1024.0 * 1024.0);
+                    double usedGb = (mi.totalMem - mi.availMem) / (1024.0 * 1024.0 * 1024.0);
+                    ramRatio = mi.totalMem > 0 ? (float) ((mi.totalMem - mi.availMem) / (double) mi.totalMem) : 0f;
+                    ramText = String.format(Locale.US, "%.1f/%.1fG", usedGb, totalGb);
+                }
+            } catch (Exception ignored) {}
 
-        // 3. Storage (/data)
-        try {
-            StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
-            long totalBytes = stat.getTotalBytes();
-            long availBytes = stat.getAvailableBytes();
-            long usedBytes = Math.max(0L, totalBytes - availBytes);
-            double totalGb = totalBytes / (1024.0 * 1024.0 * 1024.0);
-            double usedGb = usedBytes / (1024.0 * 1024.0 * 1024.0);
-            float ratio = totalBytes > 0 ? (float) (usedBytes / (double) totalBytes) : 0f;
-            storageMetric.update(String.format(Locale.US, "%.1f/%.1fG", usedGb, totalGb), ratio);
-        } catch (Exception ignored) {
-            storageMetric.update("--", 0f);
-        }
+            // 3. Storage (/data)
+            String diskText = "--";
+            float diskRatio = 0f;
+            try {
+                StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
+                long totalBytes = stat.getTotalBytes();
+                long availBytes = stat.getAvailableBytes();
+                long usedBytes = Math.max(0L, totalBytes - availBytes);
+                double totalGb = totalBytes / (1024.0 * 1024.0 * 1024.0);
+                double usedGb = usedBytes / (1024.0 * 1024.0 * 1024.0);
+                diskRatio = totalBytes > 0 ? (float) (usedBytes / (double) totalBytes) : 0f;
+                diskText = String.format(Locale.US, "%.1f/%.1fG", usedGb, totalGb);
+            } catch (Exception ignored) {}
+
+            final String fRamText = ramText;
+            final float fRamRatio = ramRatio;
+            final String fDiskText = diskText;
+            final float fDiskRatio = diskRatio;
+
+            handler.post(() -> {
+                if (isActivityDestroyed) return;
+                cpuMetric.update(cpuText, cpuRatio);
+                ramMetric.update(fRamText, fRamRatio);
+                storageMetric.update(fDiskText, fDiskRatio);
+            });
+        });
     }
 
     private int readCpuPercent() {
@@ -806,94 +863,169 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void updateBluetoothStatus() {
-        try {
-            BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
-            BluetoothAdapter adapter = bm != null ? bm.getAdapter() : BluetoothAdapter.getDefaultAdapter();
-            if (adapter == null || !adapter.isEnabled()) {
-                bluetoothIcon.setEnabledVisual(false);
-                bluetoothCountView.setText("OFF");
-                return;
-            }
-
-            bluetoothIcon.setEnabledVisual(true);
-            Set<String> connectedAddrs = new HashSet<>();
-
-            // 1. Check all bonded devices via BluetoothDevice.isConnected() (covers HID remotes, audio, gamepads)
+    private void updateBluetoothStatusAsync() {
+        if (isActivityDestroyed) return;
+        bgExecutor.execute(() -> {
+            boolean enabled = true;
+            String countText = "0";
             try {
-                Set<BluetoothDevice> bonded = adapter.getBondedDevices();
-                if (bonded != null) {
-                    Method isConnectedMethod = BluetoothDevice.class.getMethod("isConnected");
-                    for (BluetoothDevice dev : bonded) {
-                        Object res = isConnectedMethod.invoke(dev);
-                        if (Boolean.TRUE.equals(res) && dev.getAddress() != null) {
-                            connectedAddrs.add(dev.getAddress());
+                BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
+                BluetoothAdapter adapter = bm != null ? bm.getAdapter() : BluetoothAdapter.getDefaultAdapter();
+                if (adapter == null || !adapter.isEnabled()) {
+                    enabled = false;
+                    countText = "OFF";
+                } else {
+                    enabled = true;
+                    Set<String> connectedAddrs = new HashSet<>();
+
+                    // 1. Check all bonded devices via BluetoothDevice.isConnected() (covers HID remotes, audio, gamepads)
+                    try {
+                        Set<BluetoothDevice> bonded = adapter.getBondedDevices();
+                        if (bonded != null) {
+                            Method isConnectedMethod = BluetoothDevice.class.getMethod("isConnected");
+                            for (BluetoothDevice dev : bonded) {
+                                Object res = isConnectedMethod.invoke(dev);
+                                if (Boolean.TRUE.equals(res) && dev.getAddress() != null) {
+                                    connectedAddrs.add(dev.getAddress());
+                                }
+                            }
                         }
+                    } catch (SecurityException ignored) {
+                        // Permission not granted yet
+                    } catch (Exception ignored) {}
+
+                    // 2. Also include active BLE GATT connections
+                    if (bm != null) {
+                        try {
+                            for (BluetoothDevice dev : bm.getConnectedDevices(BluetoothProfile.GATT)) {
+                                if (dev.getAddress() != null) connectedAddrs.add(dev.getAddress());
+                            }
+                        } catch (Exception ignored) {}
+                        try {
+                            for (BluetoothDevice dev : bm.getConnectedDevices(BluetoothProfile.GATT_SERVER)) {
+                                if (dev.getAddress() != null) connectedAddrs.add(dev.getAddress());
+                            }
+                        } catch (Exception ignored) {}
                     }
+
+                    countText = String.valueOf(connectedAddrs.size());
                 }
-            } catch (SecurityException ignored) {
-                // Permission not granted yet
             } catch (Exception ignored) {}
 
-            // 2. Also include active BLE GATT connections
-            if (bm != null) {
-                try {
-                    for (BluetoothDevice dev : bm.getConnectedDevices(BluetoothProfile.GATT)) {
-                        if (dev.getAddress() != null) connectedAddrs.add(dev.getAddress());
-                    }
-                } catch (Exception ignored) {}
-                try {
-                    for (BluetoothDevice dev : bm.getConnectedDevices(BluetoothProfile.GATT_SERVER)) {
-                        if (dev.getAddress() != null) connectedAddrs.add(dev.getAddress());
-                    }
-                } catch (Exception ignored) {}
-            }
+            final boolean fEnabled = enabled;
+            final String fCountText = countText;
+            handler.post(() -> {
+                if (isActivityDestroyed) return;
+                bluetoothIcon.setEnabledVisual(fEnabled);
+                if (!fCountText.contentEquals(bluetoothCountView.getText())) {
+                    bluetoothCountView.setText(fCountText);
+                }
+            });
+        });
+    }
 
-            bluetoothCountView.setText(String.valueOf(connectedAddrs.size()));
-        } catch (Exception ignored) {
-            bluetoothIcon.setEnabledVisual(true);
-            bluetoothCountView.setText("0");
+    private static class AppEntry {
+        final String pkg;
+        final String label;
+        final String subtitle;
+        final Drawable icon;
+
+        AppEntry(String pkg, String label, String subtitle, Drawable icon) {
+            this.pkg = pkg;
+            this.label = label;
+            this.subtitle = subtitle;
+            this.icon = icon;
         }
     }
 
     // --- APPS DOCK ---
-    private void loadApps() {
-        PackageManager pm = getPackageManager();
-        Map<String, ResolveInfo> found = new LinkedHashMap<>();
+    private void loadAppsAsync() {
+        if (isActivityDestroyed) return;
+        bgExecutor.execute(() -> {
+            PackageManager pm = getPackageManager();
+            Map<String, ResolveInfo> found = new LinkedHashMap<>();
 
-        Intent leanbackIntent = new Intent(Intent.ACTION_MAIN);
-        leanbackIntent.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
-        for (ResolveInfo ri : pm.queryIntentActivities(leanbackIntent, 0)) {
-            found.put(ri.activityInfo.packageName, ri);
-        }
-
-        Intent normalIntent = new Intent(Intent.ACTION_MAIN);
-        normalIntent.addCategory(Intent.CATEGORY_LAUNCHER);
-        for (ResolveInfo ri : pm.queryIntentActivities(normalIntent, 0)) {
-            String pkg = ri.activityInfo.packageName;
-            if (!found.containsKey(pkg)) {
-                found.put(pkg, ri);
+            Intent leanbackIntent = new Intent(Intent.ACTION_MAIN);
+            leanbackIntent.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
+            for (ResolveInfo ri : pm.queryIntentActivities(leanbackIntent, 0)) {
+                found.put(ri.activityInfo.packageName, ri);
             }
-        }
 
-        found.remove(getPackageName());
-        found.remove("me.efesser.flauncher");
-        found.remove("com.google.android.apps.tv.launcherx");
-        found.remove("com.google.android.tvlauncher");
-
-        List<ResolveInfo> apps = new ArrayList<>(found.values());
-        Collections.sort(apps, new Comparator<ResolveInfo>() {
-            @Override
-            public int compare(ResolveInfo a, ResolveInfo b) {
-                int pa = PINNED_PRIORITY.getOrDefault(a.activityInfo.packageName, 100);
-                int pb = PINNED_PRIORITY.getOrDefault(b.activityInfo.packageName, 100);
-                if (pa != pb) return Integer.compare(pa, pb);
-                String la = a.loadLabel(pm).toString();
-                String lb = b.loadLabel(pm).toString();
-                return la.compareToIgnoreCase(lb);
+            Intent normalIntent = new Intent(Intent.ACTION_MAIN);
+            normalIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+            for (ResolveInfo ri : pm.queryIntentActivities(normalIntent, 0)) {
+                String pkg = ri.activityInfo.packageName;
+                if (!found.containsKey(pkg)) {
+                    found.put(pkg, ri);
+                }
             }
+
+            found.remove(getPackageName());
+            found.remove("me.efesser.flauncher");
+            found.remove("com.google.android.apps.tv.launcherx");
+            found.remove("com.google.android.tvlauncher");
+
+            List<ResolveInfo> apps = new ArrayList<>(found.values());
+            Map<String, String> labels = new HashMap<>();
+            for (ResolveInfo ri : apps) {
+                labels.put(ri.activityInfo.packageName, ri.loadLabel(pm).toString());
+            }
+
+            Collections.sort(apps, new Comparator<ResolveInfo>() {
+                @Override
+                public int compare(ResolveInfo a, ResolveInfo b) {
+                    String paName = a.activityInfo.packageName;
+                    String pbName = b.activityInfo.packageName;
+                    int pa = PINNED_PRIORITY.getOrDefault(paName, 100);
+                    int pb = PINNED_PRIORITY.getOrDefault(pbName, 100);
+                    if (pa != pb) return Integer.compare(pa, pb);
+                    String la = labels.getOrDefault(paName, "");
+                    String lb = labels.getOrDefault(pbName, "");
+                    return la.compareToIgnoreCase(lb);
+                }
+            });
+
+            List<String> newPkgOrder = new ArrayList<>(apps.size());
+            for (ResolveInfo ri : apps) {
+                newPkgOrder.add(ri.activityInfo.packageName);
+            }
+
+            // Fast path: if the installed app list hasn't changed, skip rebuilding the dock
+            synchronized (lastLoadedPackages) {
+                if (!lastLoadedPackages.isEmpty() && lastLoadedPackages.equals(newPkgOrder)) {
+                    handler.post(this::refreshRunningDotsAsync);
+                    return;
+                }
+            }
+
+            List<AppEntry> entries = new ArrayList<>(apps.size());
+            for (ResolveInfo ri : apps) {
+                String pkg = ri.activityInfo.packageName;
+                String label = labels.getOrDefault(pkg, pkg);
+                String subtitle = KNOWN_SUBTITLES.getOrDefault(pkg, "Application");
+                Drawable icon = null;
+                if (!"org.jellyfin.androidtv".equals(pkg)
+                        && !"com.google.android.youtube.tv".equals(pkg)
+                        && !"com.android.tv.settings".equals(pkg)) {
+                    try {
+                        icon = ri.loadIcon(pm);
+                    } catch (Exception ignored) {}
+                }
+                entries.add(new AppEntry(pkg, label, subtitle, icon));
+            }
+
+            handler.post(() -> {
+                if (isActivityDestroyed) return;
+                synchronized (lastLoadedPackages) {
+                    lastLoadedPackages.clear();
+                    lastLoadedPackages.addAll(newPkgOrder);
+                }
+                populateDock(entries);
+            });
         });
+    }
 
+    private void populateDock(List<AppEntry> entries) {
         String previouslyFocusedPkg = null;
         View cur = getCurrentFocus();
         if (cur instanceof AppCardView) {
@@ -905,7 +1037,7 @@ public class MainActivity extends Activity {
 
         DisplayMetrics dm = getResources().getDisplayMetrics();
         int usableWidthPx = dm.widthPixels - (2 * dp(PAGE_PAD_H_DP));
-        int count = apps.size();
+        int count = entries.size();
 
         int cardW;
         int cardH;
@@ -931,17 +1063,11 @@ public class MainActivity extends Activity {
         dockRow.setPadding(0, dp(12), 0, dp(4));
 
         for (int i = 0; i < count; i++) {
-            ResolveInfo ri = apps.get(i);
-            final String pkg = ri.activityInfo.packageName;
-            final String label = ri.loadLabel(pm).toString();
-            final String subtitle = KNOWN_SUBTITLES.getOrDefault(pkg, "Application");
+            AppEntry entry = entries.get(i);
+            final String pkg = entry.pkg;
+            final String label = entry.label;
 
-            Drawable icon = null;
-            try {
-                icon = ri.loadIcon(pm);
-            } catch (Exception ignored) {}
-
-            AppCardView card = new AppCardView(this, pkg, label, subtitle, icon, cardW, cardH);
+            AppCardView card = new AppCardView(this, pkg, label, entry.subtitle, entry.icon, cardW, cardH);
 
             card.setOnFocusChangeListener((v, hasFocus) -> {
                 card.setFocusedVisual(hasFocus);
@@ -1001,23 +1127,33 @@ public class MainActivity extends Activity {
             }, 60);
         }
 
-        refreshRunningDots();
+        refreshRunningDotsAsync();
     }
 
-    private void refreshRunningDots() {
-        PackageManager pm = getPackageManager();
-        for (AppCardView card : appCards) {
-            if ("com.android.tv.settings".equals(card.packageName)) {
-                card.setRunning(false);
-                continue;
+    private void refreshRunningDotsAsync() {
+        if (isActivityDestroyed || appCards.isEmpty()) return;
+        final List<AppCardView> snapshot = new ArrayList<>(appCards);
+        bgExecutor.execute(() -> {
+            PackageManager pm = getPackageManager();
+            final boolean[] states = new boolean[snapshot.size()];
+            for (int i = 0; i < snapshot.size(); i++) {
+                String pkg = snapshot.get(i).packageName;
+                if ("com.android.tv.settings".equals(pkg)) {
+                    states[i] = false;
+                    continue;
+                }
+                try {
+                    ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                    states[i] = (ai.flags & ApplicationInfo.FLAG_STOPPED) == 0;
+                } catch (Exception ignored) {}
             }
-            boolean running = false;
-            try {
-                ApplicationInfo ai = pm.getApplicationInfo(card.packageName, 0);
-                running = (ai.flags & ApplicationInfo.FLAG_STOPPED) == 0;
-            } catch (Exception ignored) {}
-            card.setRunning(running);
-        }
+            handler.post(() -> {
+                if (isActivityDestroyed) return;
+                for (int i = 0; i < snapshot.size(); i++) {
+                    snapshot.get(i).setRunning(states[i]);
+                }
+            });
+        });
     }
 
     private void updateSpotlight(AppCardView card) {
