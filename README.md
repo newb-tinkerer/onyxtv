@@ -59,10 +59,10 @@ On unrooted Android TV 14, third-party apps can't call `forceStopPackage()` dire
 
 <div align="center">
   <img src="docs/screenshots/ota-update.png" alt="Software Update Dropdown" width="100%" />
-  <sub><em>Clicking ↓ opens a smoked-glass dropdown showing installed vs. available version, scrollable bulleted release notes, and an inline download progress bar.</em></sub>
+  <sub><em>Clicking ↓ opens a dropdown with the installed and available versions, scrollable release notes, and an inline download bar.</em></sub>
 </div>
 
-`OtaUpdater` checks the GitHub Releases API in the background without blocking the UI thread. When a newer release is available, the top-bar icon highlights with a blue badge dot and ring; clicking **Update Now** streams the APK directly into Android's `PackageInstaller` for a one-click update—no external updater app or ADB cable required.
+`OtaUpdater` checks the GitHub Releases API in the background. When a newer release is out, the top-bar icon lights up with a blue dot and ring. Clicking **Update Now** streams the APK straight into Android's `PackageInstaller` for a one-click update without needing ADB.
 
 ---
 
