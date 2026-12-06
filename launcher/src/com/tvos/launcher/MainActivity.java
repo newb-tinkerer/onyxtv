@@ -2846,6 +2846,18 @@ public class MainActivity extends Activity {
             previouslyFocusedPkg = ((AppCardView) cur).packageName;
         }
 
+        // Capture current card screen X centers so existing cards glide smoothly when count changes
+        final Map<String, Float> oldCardCenterX = new HashMap<>();
+        if (!appCards.isEmpty()) {
+            int[] loc = new int[2];
+            for (AppCardView oldCard : appCards) {
+                if (oldCard.getWidth() > 0) {
+                    oldCard.getLocationOnScreen(loc);
+                    oldCardCenterX.put(oldCard.packageName, loc[0] + oldCard.getWidth() * 0.5f);
+                }
+            }
+        }
+
         dockHost.removeAllViews();
         appCards.clear();
         dockRowView = null;
@@ -2893,6 +2905,7 @@ public class MainActivity extends Activity {
         dockGapPx = gapPx;
 
         boolean hadPreviousDock = !knownDockPackages.isEmpty();
+        final Set<String> newlyAddedPkgs = new HashSet<>();
         Set<String> nextKnown = new HashSet<>(count);
 
         for (int i = 0; i < count; i++) {
@@ -2905,18 +2918,11 @@ public class MainActivity extends Activity {
             AppCardView card = new AppCardView(this, pkg, label, subtitle, entry.icon, cardW, cardH);
 
             if (hadPreviousDock && !knownDockPackages.contains(pkg)) {
+                newlyAddedPkgs.add(pkg);
                 card.setAlpha(0f);
-                card.setScaleX(0.84f);
-                card.setScaleY(0.84f);
-                card.setTranslationY(dp(14));
-                card.animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .translationY(0f)
-                    .setDuration(280)
-                    .setInterpolator(new DecelerateInterpolator(1.8f))
-                    .start();
+                card.setScaleX(0.80f);
+                card.setScaleY(0.80f);
+                card.setTranslationY(dp(20));
             }
 
             card.setOnFocusChangeListener((v, hasFocus) -> {
@@ -2962,6 +2968,48 @@ public class MainActivity extends Activity {
 
         knownDockPackages.clear();
         knownDockPackages.addAll(nextKnown);
+
+        if (hadPreviousDock && (!newlyAddedPkgs.isEmpty() || !oldCardCenterX.isEmpty())) {
+            final LinearLayout animRow = dockRow;
+            final List<AppCardView> animCards = new ArrayList<>(appCards);
+            animRow.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+                @Override
+                public boolean onPreDraw() {
+                    animRow.getViewTreeObserver().removeOnPreDrawListener(this);
+                    DecelerateInterpolator glideInterp = new DecelerateInterpolator(2.0f);
+                    int[] loc = new int[2];
+                    for (AppCardView c : animCards) {
+                        if (newlyAddedPkgs.contains(c.packageName)) {
+                            c.animate()
+                                .alpha(1f)
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .translationY(0f)
+                                .setStartDelay(70)
+                                .setDuration(520)
+                                .setInterpolator(glideInterp)
+                                .start();
+                        } else {
+                            Float prevCx = oldCardCenterX.get(c.packageName);
+                            if (prevCx != null && c.getWidth() > 0) {
+                                c.getLocationOnScreen(loc);
+                                float newCx = loc[0] + c.getWidth() * 0.5f;
+                                float dx = prevCx - newCx;
+                                if (Math.abs(dx) > 2f) {
+                                    c.setTranslationX(dx);
+                                    c.animate()
+                                        .translationX(0f)
+                                        .setDuration(480)
+                                        .setInterpolator(glideInterp)
+                                        .start();
+                                }
+                            }
+                        }
+                    }
+                    return true;
+                }
+            });
+        }
 
         if (carouselScroll != null) {
             carouselScroll.addView(dockRow, new FrameLayout.LayoutParams(
