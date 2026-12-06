@@ -150,6 +150,21 @@ public class RemoteButtonService extends AccessibilityService {
         return true;
     }
 
+    public static boolean returnToHome() {
+        RemoteButtonService svc = instance;
+        if (svc == null) return false;
+        svc.handler.post(() -> {
+            try {
+                Intent home = new Intent(svc, MainActivity.class);
+                home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                svc.startActivity(home);
+            } catch (Exception ignored) {}
+        });
+        return true;
+    }
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();

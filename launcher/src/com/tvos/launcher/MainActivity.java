@@ -187,6 +187,7 @@ public class MainActivity extends Activity {
     private LinearLayout appMenuItemsContainer;
     private boolean appMenuVisible = false;
     private String appMenuTargetPkg = null;
+    private volatile String pendingAppInfoPkg = null;
 
     // All installed launchable apps (including hidden ones, used for remote button assignment)
     private final List<AppEntry> allInstalledApps = new ArrayList<>();
@@ -274,6 +275,25 @@ public class MainActivity extends Activity {
                 lastLoadedPackages.clear();
             }
             loadAppsAsync();
+
+            if (intent != null && Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())
+                    && !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
+                Uri data = intent.getData();
+                String removedPkg = data != null ? data.getSchemeSpecificPart() : null;
+                String watched = pendingAppInfoPkg;
+                if (removedPkg != null && removedPkg.equals(watched)) {
+                    pendingAppInfoPkg = null;
+                    if (!RemoteButtonService.returnToHome()) {
+                        try {
+                            Intent home = new Intent(MainActivity.this, MainActivity.class);
+                            home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                            startActivity(home);
+                        } catch (Exception ignored) {}
+                    }
+                }
+            }
         }
     };
 
@@ -543,6 +563,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        pendingAppInfoPkg = null;
         if (getIntent() != null && getIntent().hasExtra("demo_carousel")) {
             demoCarouselMode = getIntent().getBooleanExtra("demo_carousel", false);
         }
@@ -3121,6 +3142,7 @@ public class MainActivity extends Activity {
 
         addAppMenuItem(str("menu_info"), true, () -> {
             closeAppMenu(false);
+            pendingAppInfoPkg = pkg;
             Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
             i.setData(Uri.parse("package:" + pkg));
             startActivity(i);
