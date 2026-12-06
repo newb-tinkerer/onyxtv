@@ -2,9 +2,23 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-SDK_DIR="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-BUILD_TOOLS="$SDK_DIR/build-tools/36.1.0"
-PLATFORM_JAR="$SDK_DIR/platforms/android-36/android.jar"
+SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+if [ ! -d "$SDK_DIR" ] && [ -d "$HOME/Android/Sdk" ]; then
+  SDK_DIR="$HOME/Android/Sdk"
+fi
+
+BUILD_TOOLS="$(ls -d "$SDK_DIR"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)"
+PLATFORM_DIR="$(ls -d "$SDK_DIR"/platforms/android-* 2>/dev/null | sort -V | tail -n 1 || true)"
+PLATFORM_JAR="$PLATFORM_DIR/android.jar"
+
+if [ -z "$BUILD_TOOLS" ] || [ ! -x "$BUILD_TOOLS/aapt2" ]; then
+  echo "ERROR: Android SDK build-tools not found under $SDK_DIR/build-tools" >&2
+  exit 1
+fi
+if [ -z "$PLATFORM_DIR" ] || [ ! -f "$PLATFORM_JAR" ]; then
+  echo "ERROR: Android SDK platform android.jar not found under $SDK_DIR/platforms" >&2
+  exit 1
+fi
 
 BUILD_DIR="$SCRIPT_DIR/build"
 CLASSES_DIR="$BUILD_DIR/classes"

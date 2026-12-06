@@ -1,0 +1,184 @@
+package com.tvos.launcher;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.view.KeyEvent;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Lightweight SharedPreferences store shared between MainActivity and RemoteButtonService.
+ */
+public final class OnyxPrefs {
+
+    private static final String PREFS_NAME = "onyxtv_prefs";
+
+    private static final String KEY_CLOCK_MODE = "clock_mode";
+    private static final String KEY_APP_ORDER = "app_order";
+    private static final String KEY_HIDDEN_APPS = "hidden_apps";
+    private static final String KEY_BUTTON_MAP = "button_map_v2";
+
+    public static final int CLOCK_AUTO = 0;
+    public static final int CLOCK_24H = 1;
+    public static final int CLOCK_12H = 2;
+
+    public static final String DEFAULT_YOUTUBE_PKG = "com.google.android.youtube.tv";
+    public static final String DEFAULT_NETFLIX_PKG = "org.jellyfin.androidtv";
+
+    private OnyxPrefs() {}
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public static int getClockMode(Context ctx) {
+        int m = prefs(ctx).getInt(KEY_CLOCK_MODE, CLOCK_AUTO);
+        return (m >= CLOCK_AUTO && m <= CLOCK_12H) ? m : CLOCK_AUTO;
+    }
+
+    public static void setClockMode(Context ctx, int mode) {
+        prefs(ctx).edit().putInt(KEY_CLOCK_MODE, mode).apply();
+    }
+
+    public static String getLanguage(Context ctx) {
+        String sysLang = Locale.getDefault().getLanguage();
+        return OnyxStrings.isSupported(sysLang) ? sysLang : OnyxStrings.LANG_EN;
+    }
+
+    public static List<String> getCustomOrder(Context ctx) {
+        String raw = prefs(ctx).getString(KEY_APP_ORDER, "");
+        List<String> list = new ArrayList<>();
+        if (raw == null || raw.isEmpty()) return list;
+        for (String part : raw.split(",")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty() && !list.contains(trimmed)) {
+                list.add(trimmed);
+            }
+        }
+        return list;
+    }
+
+    public static void setCustomOrder(Context ctx, List<String> order) {
+        if (order == null || order.isEmpty()) {
+            prefs(ctx).edit().remove(KEY_APP_ORDER).apply();
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < order.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(order.get(i));
+        }
+        prefs(ctx).edit().putString(KEY_APP_ORDER, sb.toString()).apply();
+    }
+
+    public static Set<String> getHiddenPackages(Context ctx) {
+        Set<String> stored = prefs(ctx).getStringSet(KEY_HIDDEN_APPS, null);
+        if (stored == null || stored.isEmpty()) {
+            return new HashSet<>();
+        }
+        return new HashSet<>(stored);
+    }
+
+    public static void hidePackage(Context ctx, String pkg) {
+        Set<String> set = getHiddenPackages(ctx);
+        set.add(pkg);
+        prefs(ctx).edit().putStringSet(KEY_HIDDEN_APPS, set).apply();
+    }
+
+    public static void unhidePackage(Context ctx, String pkg) {
+        Set<String> set = getHiddenPackages(ctx);
+        if (set.remove(pkg)) {
+            prefs(ctx).edit().putStringSet(KEY_HIDDEN_APPS, set).apply();
+        }
+    }
+
+    public static void restoreAllHiddenPackages(Context ctx) {
+        prefs(ctx).edit().putStringSet(KEY_HIDDEN_APPS, Collections.emptySet()).apply();
+    }
+
+    /**
+     * Generic hardware remote button -> target package mapping.
+     * Pre-populated with Chromecast defaults (BUTTON_3 -> YouTube, BUTTON_4 -> Jellyfin)
+     * until customized, and supports arbitrary keyCodes on any Android TV remote.
+     */
+    public static Map<Integer, String> getButtonMappings(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        Map<Integer, String> map = new LinkedHashMap<>();
+        if (!p.contains(KEY_BUTTON_MAP)) {
+            map.put(KeyEvent.KEYCODE_BUTTON_3, DEFAULT_YOUTUBE_PKG);
+            map.put(KeyEvent.KEYCODE_BUTTON_4, DEFAULT_NETFLIX_PKG);
+            return map;
+        }
+        String raw = p.getString(KEY_BUTTON_MAP, "");
+        if (raw == null || raw.isEmpty()) return map;
+        for (String entry : raw.split(";")) {
+            int eq = entry.indexOf('=');
+            if (eq <= 0 || eq >= entry.length() - 1) continue;
+            try {
+                int code = Integer.parseInt(entry.substring(0, eq).trim());
+                String pkg = entry.substring(eq + 1).trim();
+                if (!pkg.isEmpty()) {
+                    map.put(code, pkg);
+                }
+            } catch (Exception ignored) {}
+        }
+        return map;
+    }
+
+    public static void setButtonMapping(Context ctx, int keyCode, String pkg) {
+        Map<Integer, String> map = getButtonMappings(ctx);
+        if (pkg == null || pkg.isEmpty()) {
+            map.remove(keyCode);
+        } else {
+            map.put(keyCode, pkg);
+        }
+        saveButtonMappings(ctx, map);
+    }
+
+    public static void removeButtonMapping(Context ctx, int keyCode) {
+        Map<Integer, String> map = getButtonMappings(ctx);
+        map.remove(keyCode);
+        saveButtonMappings(ctx, map);
+    }
+
+    private static void saveButtonMappings(Context ctx, Map<Integer, String> map) {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<Integer, String> e : map.entrySet()) {
+            if (sb.length() > 0) sb.append(';');
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        prefs(ctx).edit().putString(KEY_BUTTON_MAP, sb.toString()).apply();
+    }
+
+    public static String friendlyKeyName(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_BUTTON_3: return "Button 3 (YouTube)";
+            case KeyEvent.KEYCODE_BUTTON_4: return "Button 4 (Netflix)";
+            case KeyEvent.KEYCODE_PROG_RED: return "Red Button";
+            case KeyEvent.KEYCODE_PROG_GREEN: return "Green Button";
+            case KeyEvent.KEYCODE_PROG_YELLOW: return "Yellow Button";
+            case KeyEvent.KEYCODE_PROG_BLUE: return "Blue Button";
+            case KeyEvent.KEYCODE_BOOKMARK: return "Bookmark";
+            case KeyEvent.KEYCODE_GUIDE: return "Guide";
+            case KeyEvent.KEYCODE_TV: return "TV";
+            case KeyEvent.KEYCODE_INFO: return "Info";
+            case KeyEvent.KEYCODE_MENU: return "Menu";
+            default: {
+                String raw = KeyEvent.keyCodeToString(keyCode);
+                if (raw.startsWith("KEYCODE_")) {
+                    raw = raw.substring(8);
+                }
+                raw = raw.replace('_', ' ');
+                if (raw.isEmpty()) return "Key " + keyCode;
+                return raw.charAt(0) + raw.substring(1).toLowerCase(Locale.US);
+            }
+        }
+    }
+}

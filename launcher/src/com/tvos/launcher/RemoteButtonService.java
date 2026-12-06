@@ -56,9 +56,22 @@ public class RemoteButtonService extends AccessibilityService {
         void onComplete(int stoppedCount, long freedMb);
     }
 
+    public interface KeyCaptureListener {
+        void onKeyCaptured(int keyCode);
+        void onCaptureCancelled();
+    }
+
+    private static volatile KeyCaptureListener keyCaptureListener;
+
+    public static void startKeyCapture(KeyCaptureListener listener) {
+        keyCaptureListener = listener;
+    }
+
+    public static void stopKeyCapture() {
+        keyCaptureListener = null;
+    }
+
     private static final String TAG = "OnyxTV_Key";
-    private static final String PKG_YOUTUBE = "com.google.android.youtube.tv";
-    private static final String PKG_JELLYFIN = "org.jellyfin.androidtv";
     private static final String PKG_TV_SETTINGS = "com.android.tv.settings";
 
     private static final int STATE_IDLE = 0;
@@ -82,8 +95,12 @@ public class RemoteButtonService extends AccessibilityService {
     private volatile int state = STATE_IDLE;
     private int stoppedCount = 0;
     private volatile AppTarget currentTarget = null;
+    private volatile boolean singleAppMode = false;
+    private volatile String singleAppLabel = null;
     private long availMemBefore = 0L;
     private volatile long lastActionTimeMs = 0L;
+    private String[] cachedForceStopLabels = null;
+    private String[] cachedOkLabels = null;
 
     // Pure Onyx fullscreen overlay shown while Force Stop runs underneath
     private WindowManager windowManager;
@@ -121,6 +138,15 @@ public class RemoteButtonService extends AccessibilityService {
             return false;
         }
         svc.startPerformanceReset(callback);
+        return true;
+    }
+
+    public static boolean triggerSingleAppForceStop(String pkg, String label, ResetCallback callback) {
+        RemoteButtonService svc = instance;
+        if (svc == null || pkg == null || pkg.isEmpty()) {
+            return false;
+        }
+        svc.startSingleAppForceStop(pkg, label != null ? label : pkg, callback);
         return true;
     }
 
@@ -163,18 +189,67 @@ public class RemoteButtonService extends AccessibilityService {
         removeOverlayImmediate();
     }
 
+    private void startSingleAppForceStop(String pkg, String label, ResetCallback callback) {
+        handler.post(() -> {
+            if (state != STATE_IDLE) {
+                return;
+            }
+            state = STATE_PREPARING;
+            singleAppMode = true;
+            singleAppLabel = label;
+            resetCallback = callback;
+            stoppedCount = 0;
+            lastActionTimeMs = 0L;
+            forceStopQueue.clear();
+            ensureLocalizedLabels();
+
+            String lang = OnyxPrefs.getLanguage(this);
+            showOverlay(
+                OnyxStrings.get(lang, "ov_title_single"),
+                OnyxStrings.fmt(lang, "ov_stopping", label),
+                () -> {
+                    bgExecutor.execute(() -> {
+                        ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+                        long availBefore = 0L;
+                        if (am != null) {
+                            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                            am.getMemoryInfo(mi);
+                            availBefore = mi.availMem;
+                            try {
+                                am.killBackgroundProcesses(pkg);
+                            } catch (Exception ignored) {}
+                        }
+                        availMemBefore = availBefore;
+                        handler.post(() -> {
+                            if (state != STATE_PREPARING) return;
+                            forceStopQueue.add(new AppTarget(pkg, label));
+                            advanceQueue();
+                        });
+                    });
+                }
+            );
+        });
+    }
+
     private void startPerformanceReset(ResetCallback callback) {
         handler.post(() -> {
             if (state != STATE_IDLE) {
                 return;
             }
             state = STATE_PREPARING;
+            singleAppMode = false;
+            singleAppLabel = null;
             resetCallback = callback;
             stoppedCount = 0;
             lastActionTimeMs = 0L;
             forceStopQueue.clear();
+            ensureLocalizedLabels();
 
-            showOverlay("Clearing background memory…", () -> {
+            String lang = OnyxPrefs.getLanguage(this);
+            showOverlay(
+                OnyxStrings.get(lang, "ov_title"),
+                OnyxStrings.get(lang, "ov_clearing"),
+                () -> {
                 bgExecutor.execute(() -> {
                     ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
                     long availBefore = 0L;
@@ -271,7 +346,8 @@ public class RemoteButtonService extends AccessibilityService {
         state = STATE_WAIT_APP_INFO;
         currentTarget = next;
         lastActionTimeMs = 0L;
-        updateOverlayStatus("Stopping " + next.label + "…");
+        String lang = OnyxPrefs.getLanguage(this);
+        updateOverlayStatus(OnyxStrings.fmt(lang, "ov_stopping", next.label));
 
         handler.postDelayed(stepTimeout, 2400);
         bgExecutor.execute(() -> {
@@ -325,17 +401,25 @@ public class RemoteButtonService extends AccessibilityService {
                 } catch (Exception ignored) {}
 
                 final long finalFreedMb = freedMb;
+                final boolean wasSingle = singleAppMode;
+                final String targetLabel = singleAppLabel;
                 handler.post(() -> fadeOutAndRemoveOverlay(() -> {
+                    String lang = OnyxPrefs.getLanguage(RemoteButtonService.this);
                     String msg;
-                    if (finalStopped > 0 && finalFreedMb >= 5) {
-                        msg = "Force stopped " + finalStopped + (finalStopped == 1 ? " app" : " apps")
-                            + " • Freed " + finalFreedMb + " MB";
+                    if (wasSingle && targetLabel != null) {
+                        msg = OnyxStrings.fmt(lang, "ov_single_done", targetLabel);
+                    } else if (finalStopped > 0 && finalFreedMb >= 5) {
+                        msg = finalStopped == 1
+                            ? OnyxStrings.fmt(lang, "ov_done_both_one", finalFreedMb)
+                            : OnyxStrings.fmt(lang, "ov_done_both_many", finalStopped, finalFreedMb);
                     } else if (finalStopped > 0) {
-                        msg = "Force stopped " + finalStopped + (finalStopped == 1 ? " app" : " apps");
+                        msg = finalStopped == 1
+                            ? OnyxStrings.get(lang, "ov_done_one")
+                            : OnyxStrings.fmt(lang, "ov_done_many", finalStopped);
                     } else if (finalFreedMb >= 5) {
-                        msg = "Processes cleared • Freed " + finalFreedMb + " MB";
+                        msg = OnyxStrings.fmt(lang, "toast_cleared_mb", finalFreedMb);
                     } else {
-                        msg = "All apps stopped • Performance refreshed";
+                        msg = OnyxStrings.get(lang, "ov_done_all");
                     }
                     Toast.makeText(RemoteButtonService.this, msg, Toast.LENGTH_SHORT).show();
 
@@ -348,7 +432,7 @@ public class RemoteButtonService extends AccessibilityService {
     }
 
     // --- PURE ONYX ACCESSIBILITY OVERLAY (zero-FBO 60fps fade & hardware-cached spinner) ---
-    private void showOverlay(String initialStatus, Runnable onVisible) {
+    private void showOverlay(String titleText, String initialStatus, Runnable onVisible) {
         if (windowManager == null) {
             windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         }
@@ -398,7 +482,7 @@ public class RemoteButtonService extends AccessibilityService {
         spinnerAnim.start();
 
         TextView title = new TextView(this);
-        title.setText("Refreshing Performance");
+        title.setText(titleText);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f);
         title.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
         title.setTextColor(0xF5FFFFFF);
@@ -553,14 +637,23 @@ public class RemoteButtonService extends AccessibilityService {
                 try {
                     if (curState == STATE_WAIT_APP_INFO) {
                         // Guard: confirm the displayed App Info screen matches our current target package
-                        if (targetSnapshot != null && findExactTextNode(root, targetSnapshot.pkg) == null
-                                && findExactTextNode(root, targetSnapshot.label) == null) {
-                            return;
+                        if (targetSnapshot != null) {
+                            AccessibilityNodeInfo pkgMatch = findExactTextNode(root, targetSnapshot.pkg);
+                            AccessibilityNodeInfo lblMatch = pkgMatch == null ? findExactTextNode(root, targetSnapshot.label) : null;
+                            boolean matched = pkgMatch != null || lblMatch != null;
+                            if (pkgMatch != null) pkgMatch.recycle();
+                            if (lblMatch != null) lblMatch.recycle();
+                            if (!matched) {
+                                return;
+                            }
                         }
-                        AccessibilityNodeInfo forceStopNode = findExactTextNode(root, "Force stop");
+                        AccessibilityNodeInfo forceStopNode = findAnyTextNode(root, getForceStopLabels());
                         if (forceStopNode != null) {
                             AccessibilityNodeInfo target = findClickableAncestor(forceStopNode);
-                            if (!forceStopNode.isEnabled() || target == null || !target.isEnabled() || !target.isFocusable()) {
+                            boolean clickableReady = forceStopNode.isEnabled() && target != null
+                                && target.isEnabled() && target.isFocusable();
+                            if (!clickableReady) {
+                                recycleNodes(forceStopNode, target);
                                 lastActionTimeMs = System.currentTimeMillis();
                                 handler.post(this::advanceQueue);
                                 return;
@@ -570,9 +663,10 @@ public class RemoteButtonService extends AccessibilityService {
                             handler.removeCallbacks(stepTimeout);
                             handler.postDelayed(stepTimeout, 1800);
                             target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                            recycleNodes(forceStopNode, target);
                         }
                     } else if (curState == STATE_WAIT_CONFIRM) {
-                        AccessibilityNodeInfo okNode = findExactTextNode(root, "OK");
+                        AccessibilityNodeInfo okNode = findAnyTextNode(root, getOkLabels());
                         if (okNode != null) {
                             AccessibilityNodeInfo target = findClickableAncestor(okNode);
                             if (target != null && target.isEnabled()) {
@@ -583,6 +677,7 @@ public class RemoteButtonService extends AccessibilityService {
                                 target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                                 handler.postDelayed(this::advanceQueue, 240);
                             }
+                            recycleNodes(okNode, target);
                         }
                     }
                 } finally {
@@ -594,17 +689,66 @@ public class RemoteButtonService extends AccessibilityService {
         });
     }
 
+    private void ensureLocalizedLabels() {
+        List<String> fs = new ArrayList<>();
+        try {
+            android.content.res.Resources res = getPackageManager().getResourcesForApplication(PKG_TV_SETTINGS);
+            int id = res.getIdentifier("device_apps_app_management_force_stop", "string", PKG_TV_SETTINGS);
+            if (id != 0) fs.add(res.getString(id));
+            int id2 = res.getIdentifier("force_stop", "string", PKG_TV_SETTINGS);
+            if (id2 != 0) fs.add(res.getString(id2));
+        } catch (Exception ignored) {}
+        for (String s : OnyxStrings.FORCE_STOP_LABELS) {
+            if (!fs.contains(s)) fs.add(s);
+        }
+        cachedForceStopLabels = fs.toArray(new String[0]);
+
+        List<String> ok = new ArrayList<>();
+        try {
+            ok.add(getString(android.R.string.ok));
+        } catch (Exception ignored) {}
+        for (String s : OnyxStrings.OK_LABELS) {
+            if (!ok.contains(s)) ok.add(s);
+        }
+        cachedOkLabels = ok.toArray(new String[0]);
+    }
+
+    private String[] getForceStopLabels() {
+        if (cachedForceStopLabels == null) ensureLocalizedLabels();
+        return cachedForceStopLabels;
+    }
+
+    private String[] getOkLabels() {
+        if (cachedOkLabels == null) ensureLocalizedLabels();
+        return cachedOkLabels;
+    }
+
+    private AccessibilityNodeInfo findAnyTextNode(AccessibilityNodeInfo root, String[] candidates) {
+        if (candidates == null) return null;
+        for (String text : candidates) {
+            if (text == null || text.isEmpty()) continue;
+            AccessibilityNodeInfo match = findExactTextNode(root, text);
+            if (match != null) return match;
+        }
+        return null;
+    }
+
     private AccessibilityNodeInfo findExactTextNode(AccessibilityNodeInfo root, String exactText) {
         List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(exactText);
         if (matches == null) return null;
+        AccessibilityNodeInfo found = null;
         for (AccessibilityNodeInfo node : matches) {
             if (node == null) continue;
-            CharSequence t = node.getText();
-            if (t != null && exactText.equalsIgnoreCase(t.toString().trim())) {
-                return node;
+            if (found == null) {
+                CharSequence t = node.getText();
+                if (t != null && exactText.equalsIgnoreCase(t.toString().trim())) {
+                    found = node;
+                    continue;
+                }
             }
+            node.recycle();
         }
-        return null;
+        return found;
     }
 
     private AccessibilityNodeInfo findClickableAncestor(AccessibilityNodeInfo node) {
@@ -614,10 +758,26 @@ public class RemoteButtonService extends AccessibilityService {
             if (cur.isClickable()) {
                 return cur;
             }
-            cur = cur.getParent();
+            AccessibilityNodeInfo parent = cur.getParent();
+            if (cur != node) {
+                cur.recycle();
+            }
+            cur = parent;
             depth++;
         }
+        if (cur != null && cur != node) {
+            cur.recycle();
+        }
         return node;
+    }
+
+    private static void recycleNodes(AccessibilityNodeInfo a, AccessibilityNodeInfo b) {
+        if (b != null && b != a) {
+            b.recycle();
+        }
+        if (a != null) {
+            a.recycle();
+        }
     }
 
     // --- HARDWARE REMOTE BUTTON REMAPPING ---
@@ -625,6 +785,27 @@ public class RemoteButtonService extends AccessibilityService {
     protected boolean onKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
         int action = event.getAction();
+
+        // Key-capture mode for "+ Remap a Remote Button" in OnyxTV Settings
+        KeyCaptureListener cap = keyCaptureListener;
+        if (cap != null) {
+            if (code == KeyEvent.KEYCODE_BACK) {
+                if (action == KeyEvent.ACTION_UP) {
+                    keyCaptureListener = null;
+                    handler.post(cap::onCaptureCancelled);
+                }
+                return true;
+            }
+            if (isReservedNavigationKey(code)) {
+                return false;
+            }
+            if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                keyCaptureListener = null;
+                final int capturedCode = code;
+                handler.post(() -> cap.onKeyCaptured(capturedCode));
+            }
+            return true;
+        }
 
         // Chromecast Voice Remote (G9N9N): Top-right black Assistant/Voice button -> Performance Reset
         if (code == KeyEvent.KEYCODE_ASSIST
@@ -637,17 +818,12 @@ public class RemoteButtonService extends AccessibilityService {
             return true;
         }
 
-        // Chromecast Voice Remote: BUTTON_3 = YouTube, BUTTON_4 = Netflix -> Jellyfin
-        if (code == KeyEvent.KEYCODE_BUTTON_3) {
-            if (action == KeyEvent.ACTION_DOWN) {
-                launchApp(PKG_YOUTUBE, "YouTube");
-            }
-            return true;
-        }
-
-        if (code == KeyEvent.KEYCODE_BUTTON_4) {
-            if (action == KeyEvent.ACTION_DOWN) {
-                launchApp(PKG_JELLYFIN, "Jellyfin");
+        // Generic user-configured remote button shortcuts (works on any Android TV remote)
+        Map<Integer, String> mappings = OnyxPrefs.getButtonMappings(this);
+        String targetPkg = mappings.get(code);
+        if (targetPkg != null && !targetPkg.isEmpty()) {
+            if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                launchApp(targetPkg);
             }
             return true;
         }
@@ -655,7 +831,28 @@ public class RemoteButtonService extends AccessibilityService {
         return false;
     }
 
-    private void launchApp(String pkg, String friendlyName) {
+    private static boolean isReservedNavigationKey(int code) {
+        switch (code) {
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_HOME:
+            case KeyEvent.KEYCODE_VOLUME_UP:
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+            case KeyEvent.KEYCODE_VOLUME_MUTE:
+            case KeyEvent.KEYCODE_POWER:
+            case KeyEvent.KEYCODE_SLEEP:
+            case KeyEvent.KEYCODE_WAKEUP:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void launchApp(String pkg) {
         PackageManager pm = getPackageManager();
         Intent intent = pm.getLeanbackLaunchIntentForPackage(pkg);
         if (intent == null) {
@@ -665,7 +862,8 @@ public class RemoteButtonService extends AccessibilityService {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             startActivity(intent);
         } else {
-            Toast.makeText(this, friendlyName + " is not installed yet", Toast.LENGTH_SHORT).show();
+            String lang = OnyxPrefs.getLanguage(this);
+            Toast.makeText(this, OnyxStrings.fmt(lang, "toast_not_installed", pkg), Toast.LENGTH_SHORT).show();
         }
     }
 

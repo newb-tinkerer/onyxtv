@@ -2,11 +2,11 @@
 
 # OnyxTV
 
-A ~64 KB minimalist Android TV / Google TV launcher and a set of safe ADB debloat scripts.
+A ~88 KB minimalist Android TV / Google TV launcher and a set of safe ADB debloat scripts.
 
 No ads, no recommendations, no Gradle, no third-party libraries, no root.
 
-[![APK Size](https://img.shields.io/badge/APK-~64_KB-111319?style=flat-square&logo=android&logoColor=white)](launcher/build.sh)
+[![APK Size](https://img.shields.io/badge/APK-~88_KB-111319?style=flat-square&logo=android&logoColor=white)](launcher/build.sh)
 [![Android TV](https://img.shields.io/badge/Android_TV-10--14-111319?style=flat-square)](launcher/AndroidManifest.xml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-111319?style=flat-square)](LICENSE)
 
@@ -22,7 +22,7 @@ No ads, no recommendations, no Gradle, no third-party libraries, no root.
 
 My Chromecast with Google TV (HD) only has ~1.4 GB of usable RAM and 4.4 GB of storage. The stock Google TV home screen constantly reloads ads and recommendations in the background, making the whole box feel sluggish.
 
-I wanted a dead-simple dark launcher that stays out of the way, shows basic system stats at a glance, and lets me kill background apps with one button press. Everything here is plain Java built directly with `aapt2`, `javac`, and `d8`, so the whole APK comes out to around **64 KB**.
+I wanted a dead-simple dark launcher that stays out of the way, shows basic system stats at a glance, and lets me kill background apps with one button press. Everything here is plain Java built directly with `aapt2`, `javac`, and `d8`, so the whole APK comes out to around **88 KB**.
 
 ---
 
@@ -40,7 +40,8 @@ I wanted a dead-simple dark launcher that stays out of the way, shows basic syst
 - **RAM & Disk:** Live used/total readouts with thin usage bars.
 - **Bluetooth (`ᛒ 1`):** Shows how many Bluetooth devices are currently connected. Clicking it opens a dropdown with paired devices, live status, and a shortcut to **Remotes & Accessories**.
 - **Wi-Fi:** Shows connection state (slashed when offline). Clicking it opens a dropdown with the network name, IP address, signal strength, link speed, and a shortcut to **Network Settings**.
-- **Software Updates (`↓`):** Checks GitHub Releases in the background, highlights with a blue dot & ring when a new version is ready, and downloads/installs updates over-the-air via Android's `PackageInstaller`.
+- **OnyxTV Settings (sliders icon):** Opens a floating dropdown with **Clock Format** (`Auto` / `24h` / `12h`), **Remote Shortcuts** (remap any hardware remote button on any Android TV remote), **Hidden Apps** (restore hidden tiles), **Refresh Performance (`↻`)**, and **Software Update** (checks GitHub Releases in the background, highlights with a blue dot & ring when a new version is ready, and installs over-the-air via Android's `PackageInstaller`).
+- **Auto Localization:** Automatically matches Android TV's system language (`English`, `Română`, `Deutsch`, `Español`, `Français`, `Italiano`, defaulting to English for unsupported locales), including localized Force Stop automation.
 
 ---
 
@@ -160,9 +161,8 @@ I kept the OS script strictly to changes that won't soft-brick an Android TV 14 
 | Button | What it does |
 | :--- | :--- |
 | **Google Assistant (black button)** | Runs Refresh Performance (Force Stop + RAM clean) from any app |
-| **YouTube** | Opens YouTube |
-| **Netflix** | Opens Jellyfin *(edit `PKG_JELLYFIN` in `RemoteButtonService.java` to change)* |
-| **Long-press any app card** | Opens *Open App* / *App Info & Force Stop* menu |
+| **Any app / custom remote button** | Configurable in **OnyxTV Settings → Remote Shortcuts** *(defaults: YouTube & Netflix → Jellyfin on Chromecast)* |
+| **Long-press any app card** | Opens Onyx menu: *Open App*, *Rearrange Apps* (iOS-style wiggle + D-pad lock), *Force Stop*, *Hide App*, *App Info* |
 
 ---
 
@@ -177,11 +177,14 @@ onyxtv/
 │   ├── deploy.sh                     # Build, install, permissions & role setup
 │   ├── res/xml/remote_button_service.xml
 │   └── src/com/tvos/launcher/
-│       ├── MainActivity.java         # Home screen, telemetry HUD, dock & top controls
-│       ├── AppCardView.java          # App cards, glass surfaces & running dots
+│       ├── MainActivity.java         # Home screen, telemetry HUD, dock, rearrange mode & dropdowns
+│       ├── AppCardView.java          # App cards, glass surfaces, wiggle & running dots
 │       ├── AppGlyphs.java            # Built-in crisp vector logos for popular TV apps
 │       ├── AmbientBackdropView.java  # Dithered dark background
-│       ├── RemoteButtonService.java  # Key remapper & force-stop overlay
+│       ├── TopBarIcons.java          # Vector top-bar icons & telemetry bars
+│       ├── OnyxPrefs.java            # SharedPreferences for clock, order, hidden apps & remote map
+│       ├── OnyxStrings.java          # Multi-language localization table
+│       ├── RemoteButtonService.java  # Generic key remapper, key capture & force-stop overlay
 │       ├── OtaUpdater.java           # GitHub Releases OTA checker & PackageInstaller
 │       └── AssistTriggerActivity.java# Handles android.intent.action.ASSIST
 ├── scripts/

@@ -1,5 +1,7 @@
 package com.tvos.launcher;
 
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -18,6 +20,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -38,11 +41,15 @@ public class AppCardView extends LinearLayout {
     private final FrameLayout cardContainer;
     private final BitmapDrawable normalBg;
     private final BitmapDrawable focusedBg;
+    private final BitmapDrawable grabbedBg;
     private final TextView titleView;
     private final View runningDot;
     private boolean isCurrentlyFocused = false;
+    private boolean isCurrentlyGrabbed = false;
+    private ObjectAnimator wiggleAnim;
 
     private static final DecelerateInterpolator FOCUS_INTERPOLATOR = new DecelerateInterpolator(1.7f);
+    private static final AccelerateDecelerateInterpolator WIGGLE_INTERPOLATOR = new AccelerateDecelerateInterpolator();
     private static final Typeface SANS_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     // Shared pre-rendered card bitmaps keyed by dimensions
@@ -50,6 +57,7 @@ public class AppCardView extends LinearLayout {
     private static int cachedH = -1;
     private static Bitmap cachedNormalBmp;
     private static Bitmap cachedFocusedBmp;
+    private static Bitmap cachedGrabbedBmp;
 
     public AppCardView(Context context, String packageName, String label, String subtitle,
                        Drawable icon, int cardWidthPx, int cardHeightPx) {
@@ -70,6 +78,7 @@ public class AppCardView extends LinearLayout {
         ensureCardBitmaps(cardWidthPx, cardHeightPx, radius);
         normalBg = new BitmapDrawable(getResources(), cachedNormalBmp);
         focusedBg = new BitmapDrawable(getResources(), cachedFocusedBmp);
+        grabbedBg = new BitmapDrawable(getResources(), cachedGrabbedBmp);
 
         cardContainer = new FrameLayout(context);
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(cardWidthPx, cardHeightPx);
@@ -129,16 +138,21 @@ public class AppCardView extends LinearLayout {
         if (w <= 0 || h <= 0) return;
         if (cachedW == w && cachedH == h
                 && cachedNormalBmp != null && !cachedNormalBmp.isRecycled()
-                && cachedFocusedBmp != null && !cachedFocusedBmp.isRecycled()) {
+                && cachedFocusedBmp != null && !cachedFocusedBmp.isRecycled()
+                && cachedGrabbedBmp != null && !cachedGrabbedBmp.isRecycled()) {
             return;
         }
         cachedW = w;
         cachedH = h;
-        cachedNormalBmp = renderGlassCardBitmap(w, h, radius, false);
-        cachedFocusedBmp = renderGlassCardBitmap(w, h, radius, true);
+        cachedNormalBmp = renderGlassCardBitmap(w, h, radius, 0);
+        cachedFocusedBmp = renderGlassCardBitmap(w, h, radius, 1);
+        cachedGrabbedBmp = renderGlassCardBitmap(w, h, radius, 2);
     }
 
-    private Bitmap renderGlassCardBitmap(int w, int h, float radius, boolean highlighted) {
+    // state: 0 = normal, 1 = focused, 2 = grabbed (rearrange lock)
+    private Bitmap renderGlassCardBitmap(int w, int h, float radius, int state) {
+        boolean highlighted = state >= 1;
+        boolean grabbed = state == 2;
         Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bmp);
 
@@ -151,8 +165,8 @@ public class AppCardView extends LinearLayout {
 
         // 1. Neutral smoked dark-glass gradient
         Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
-        int top = highlighted ? 0xFF232630 : 0xFF171920;
-        int bot = highlighted ? 0xFF13151B : 0xFF0D0F14;
+        int top = grabbed ? 0xFF222A3A : (highlighted ? 0xFF232630 : 0xFF171920);
+        int bot = grabbed ? 0xFF131926 : (highlighted ? 0xFF13151B : 0xFF0D0F14);
         bgPaint.setShader(new LinearGradient(
             0, 0, w * 0.25f, h,
             new int[]{top, bot},
@@ -179,7 +193,7 @@ public class AppCardView extends LinearLayout {
         rimPaint.setStrokeWidth(Math.max(1.5f, h * 0.012f));
         rimPaint.setShader(new LinearGradient(
             w * 0.12f, 0, w * 0.88f, 0,
-            new int[]{0x00FFFFFF, highlighted ? 0x36FFFFFF : 0x16FFFFFF, 0x00FFFFFF},
+            new int[]{0x00FFFFFF, grabbed ? 0x704EA8FF : (highlighted ? 0x36FFFFFF : 0x16FFFFFF), 0x00FFFFFF},
             new float[]{0f, 0.5f, 1f},
             Shader.TileMode.CLAMP
         ));
@@ -187,12 +201,12 @@ public class AppCardView extends LinearLayout {
 
         canvas.restore();
 
-        // 4. Crisp focus / ambient border ring
-        float strokeW = highlighted ? dp(1.6f) : dp(1f);
+        // 4. Crisp focus / ambient / grabbed border ring
+        float strokeW = grabbed ? dp(2.2f) : (highlighted ? dp(1.6f) : dp(1f));
         Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         borderPaint.setStyle(Paint.Style.STROKE);
         borderPaint.setStrokeWidth(strokeW);
-        borderPaint.setColor(highlighted ? 0xE6FFFFFF : 0x1CFFFFFF);
+        borderPaint.setColor(grabbed ? 0xFF4EA8FF : (highlighted ? 0xE6FFFFFF : 0x1CFFFFFF));
         float halfStroke = strokeW * 0.5f;
         RectF strokeRect = new RectF(halfStroke, halfStroke, w - halfStroke, h - halfStroke);
         canvas.drawRoundRect(strokeRect, Math.max(0f, radius - halfStroke), Math.max(0f, radius - halfStroke), borderPaint);
@@ -210,31 +224,79 @@ public class AppCardView extends LinearLayout {
         }
     }
 
+    public void setWiggling(boolean wiggling, long phaseOffsetMs) {
+        if (wiggling) {
+            if (wiggleAnim != null && wiggleAnim.isRunning()) return;
+            cardContainer.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            wiggleAnim = ObjectAnimator.ofFloat(cardContainer, "rotation", -1.25f, 1.25f);
+            wiggleAnim.setDuration(260);
+            wiggleAnim.setRepeatMode(ValueAnimator.REVERSE);
+            wiggleAnim.setRepeatCount(ValueAnimator.INFINITE);
+            wiggleAnim.setInterpolator(WIGGLE_INTERPOLATOR);
+            wiggleAnim.setCurrentPlayTime(phaseOffsetMs % 520L);
+            wiggleAnim.start();
+        } else {
+            if (wiggleAnim != null) {
+                wiggleAnim.cancel();
+                wiggleAnim = null;
+            }
+            cardContainer.animate()
+                .rotation(0f)
+                .setDuration(120)
+                .withEndAction(() -> cardContainer.setLayerType(View.LAYER_TYPE_NONE, null))
+                .start();
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (wiggleAnim != null) {
+            wiggleAnim.cancel();
+            wiggleAnim = null;
+        }
+    }
+
+    public void setGrabbedVisual(boolean grabbed) {
+        if (isCurrentlyGrabbed == grabbed) return;
+        isCurrentlyGrabbed = grabbed;
+        applyVisualState();
+    }
+
     public void setFocusedVisual(boolean focused) {
-        if (isCurrentlyFocused == focused && cardContainer.getBackground() == (focused ? focusedBg : normalBg)) {
+        if (isCurrentlyFocused == focused && !isCurrentlyGrabbed
+                && cardContainer.getBackground() == (focused ? focusedBg : normalBg)) {
             return;
         }
         isCurrentlyFocused = focused;
-        cardContainer.setBackground(focused ? focusedBg : normalBg);
+        applyVisualState();
+    }
 
-        float scale = focused ? 1.075f : 1.0f;
-        float liftY = focused ? -dp(3) : 0f;
+    private void applyVisualState() {
+        boolean grabbed = isCurrentlyGrabbed;
+        boolean focused = isCurrentlyFocused;
+
+        cardContainer.setBackground(grabbed ? grabbedBg : (focused ? focusedBg : normalBg));
+
+        float scale = grabbed ? 1.10f : (focused ? 1.075f : 1.0f);
+        float liftY = grabbed ? -dp(11) : (focused ? -dp(3) : 0f);
 
         cardContainer.animate().cancel();
         cardContainer.animate()
             .scaleX(scale)
             .scaleY(scale)
             .translationY(liftY)
-            .setDuration(170)
+            .setDuration(160)
             .setInterpolator(FOCUS_INTERPOLATOR)
             .start();
 
-        setTranslationZ(focused ? dp(4) : 0f);
-        titleView.setTextColor(focused ? Color.WHITE : 0x8AFFFFFF);
+        setTranslationZ(grabbed ? dp(8) : (focused ? dp(4) : 0f));
+        titleView.setText(grabbed ? ("◀  " + label + "  ▶") : label);
+        titleView.setTextColor(grabbed ? 0xFF7CB8FF : (focused ? Color.WHITE : 0x8AFFFFFF));
         titleView.animate().cancel();
         titleView.animate()
-            .alpha(focused ? 1.0f : 0.72f)
-            .setDuration(160)
+            .alpha((grabbed || focused) ? 1.0f : 0.72f)
+            .setDuration(150)
             .start();
     }
 
