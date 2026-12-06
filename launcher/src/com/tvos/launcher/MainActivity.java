@@ -214,6 +214,7 @@ public class MainActivity extends Activity {
 
     private final List<AppCardView> appCards = new ArrayList<>();
     private final List<String> lastLoadedPackages = new ArrayList<>();
+    private final Set<String> knownDockPackages = new HashSet<>();
     private String lastSpotlightPkg = "";
     private String lastTimeStr = "";
     private String lastAmPmStr = "";
@@ -2891,13 +2892,32 @@ public class MainActivity extends Activity {
         dockScrollView = carouselScroll;
         dockGapPx = gapPx;
 
+        boolean hadPreviousDock = !knownDockPackages.isEmpty();
+        Set<String> nextKnown = new HashSet<>(count);
+
         for (int i = 0; i < count; i++) {
             AppEntry entry = entries.get(i);
             final String pkg = entry.pkg;
             final String label = entry.label;
             final String subtitle = entry.subtitle;
+            nextKnown.add(pkg);
 
             AppCardView card = new AppCardView(this, pkg, label, subtitle, entry.icon, cardW, cardH);
+
+            if (hadPreviousDock && !knownDockPackages.contains(pkg)) {
+                card.setAlpha(0f);
+                card.setScaleX(0.84f);
+                card.setScaleY(0.84f);
+                card.setTranslationY(dp(14));
+                card.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .translationY(0f)
+                    .setDuration(280)
+                    .setInterpolator(new DecelerateInterpolator(1.8f))
+                    .start();
+            }
 
             card.setOnFocusChangeListener((v, hasFocus) -> {
                 card.setFocusedVisual(hasFocus);
@@ -2939,6 +2959,9 @@ public class MainActivity extends Activity {
             dockRow.addView(card, lp);
             appCards.add(card);
         }
+
+        knownDockPackages.clear();
+        knownDockPackages.addAll(nextKnown);
 
         if (carouselScroll != null) {
             carouselScroll.addView(dockRow, new FrameLayout.LayoutParams(
