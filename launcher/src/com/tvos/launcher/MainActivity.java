@@ -188,6 +188,17 @@ public class MainActivity extends Activity {
     static {
         KNOWN_SUBTITLES.put("org.jellyfin.androidtv", "Personal Media Server");
         KNOWN_SUBTITLES.put("com.google.android.youtube.tv", "Watch & Stream");
+        KNOWN_SUBTITLES.put("com.liskovsoft.smarttubetv.beta", "Ad-Free YouTube");
+        KNOWN_SUBTITLES.put("com.teamsmart.videomanager.tv", "Ad-Free YouTube");
+        KNOWN_SUBTITLES.put("com.netflix.ninja", "Movies & Series");
+        KNOWN_SUBTITLES.put("tv.twitch.android.app", "Live Streaming");
+        KNOWN_SUBTITLES.put("com.plexapp.android", "Media Server");
+        KNOWN_SUBTITLES.put("com.spotify.tv.android", "Music & Podcasts");
+        KNOWN_SUBTITLES.put("com.stremio.one", "Video Streaming");
+        KNOWN_SUBTITLES.put("org.xbmc.kodi", "Media Center");
+        KNOWN_SUBTITLES.put("com.disney.disneyplus", "Movies & Originals");
+        KNOWN_SUBTITLES.put("com.amazon.amazonvideo.livingroom", "Prime Video");
+        KNOWN_SUBTITLES.put("org.videolan.vlc", "Media Player");
         KNOWN_SUBTITLES.put("com.android.vending", "Apps & Updates");
         KNOWN_SUBTITLES.put("com.android.tv.settings", "System Preferences");
 
@@ -441,9 +452,28 @@ public class MainActivity extends Activity {
         handler.postDelayed(() -> triggerUpdateCheck(false), 2500);
     }
 
+    private volatile boolean demoCarouselMode = false;
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        boolean nextDemo = intent != null && intent.getBooleanExtra("demo_carousel", false);
+        if (nextDemo != demoCarouselMode) {
+            demoCarouselMode = nextDemo;
+            synchronized (lastLoadedPackages) {
+                lastLoadedPackages.clear();
+            }
+            loadAppsAsync();
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        if (getIntent() != null && getIntent().hasExtra("demo_carousel")) {
+            demoCarouselMode = getIntent().getBooleanExtra("demo_carousel", false);
+        }
         registerBluetoothReceiver();
         updateClock();
         updateSystemStatsAsync();
@@ -1985,14 +2015,20 @@ public class MainActivity extends Activity {
                 String label = labels.getOrDefault(pkg, pkg);
                 String subtitle = KNOWN_SUBTITLES.getOrDefault(pkg, "Application");
                 Drawable icon = null;
-                if (!"org.jellyfin.androidtv".equals(pkg)
-                        && !"com.google.android.youtube.tv".equals(pkg)
-                        && !"com.android.tv.settings".equals(pkg)) {
+                if (!AppGlyphs.hasCustomGlyph(pkg)) {
                     try {
                         icon = ri.loadIcon(pm);
                     } catch (Exception ignored) {}
                 }
                 entries.add(new AppEntry(pkg, label, subtitle, icon));
+            }
+
+            if (demoCarouselMode) {
+                addDemoEntryIfMissing(entries, "com.netflix.ninja", "Netflix");
+                addDemoEntryIfMissing(entries, "tv.twitch.android.app", "Twitch");
+                addDemoEntryIfMissing(entries, "com.plexapp.android", "Plex");
+                addDemoEntryIfMissing(entries, "com.spotify.tv.android", "Spotify");
+                addDemoEntryIfMissing(entries, "com.stremio.one", "Stremio");
             }
 
             handler.post(() -> {
@@ -2004,6 +2040,13 @@ public class MainActivity extends Activity {
                 populateDock(entries);
             });
         });
+    }
+
+    private void addDemoEntryIfMissing(List<AppEntry> entries, String pkg, String label) {
+        for (AppEntry e : entries) {
+            if (pkg.equals(e.pkg)) return;
+        }
+        entries.add(new AppEntry(pkg, label, KNOWN_SUBTITLES.getOrDefault(pkg, "Application"), null));
     }
 
     private void populateDock(List<AppEntry> entries) {

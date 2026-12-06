@@ -2,11 +2,11 @@
 
 # OnyxTV
 
-A ~60 KB minimalist Android TV / Google TV launcher and a set of safe ADB debloat scripts.
+A ~64 KB minimalist Android TV / Google TV launcher and a set of safe ADB debloat scripts.
 
 No ads, no recommendations, no Gradle, no third-party libraries, no root.
 
-[![APK Size](https://img.shields.io/badge/APK-~60_KB-111319?style=flat-square&logo=android&logoColor=white)](launcher/build.sh)
+[![APK Size](https://img.shields.io/badge/APK-~64_KB-111319?style=flat-square&logo=android&logoColor=white)](launcher/build.sh)
 [![Android TV](https://img.shields.io/badge/Android_TV-10--14-111319?style=flat-square)](launcher/AndroidManifest.xml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-111319?style=flat-square)](LICENSE)
 
@@ -22,7 +22,7 @@ No ads, no recommendations, no Gradle, no third-party libraries, no root.
 
 My Chromecast with Google TV (HD) only has ~1.4 GB of usable RAM and 4.4 GB of storage. The stock Google TV home screen constantly reloads ads and recommendations in the background, making the whole box feel sluggish.
 
-I wanted a dead-simple dark launcher that stays out of the way, shows basic system stats at a glance, and lets me kill background apps with one button press. Everything here is plain Java built directly with `aapt2`, `javac`, and `d8`, so the whole APK comes out to around **60 KB**.
+I wanted a dead-simple dark launcher that stays out of the way, shows basic system stats at a glance, and lets me kill background apps with one button press. Everything here is plain Java built directly with `aapt2`, `javac`, and `d8`, so the whole APK comes out to around **64 KB**.
 
 ---
 
@@ -178,7 +178,8 @@ onyxtv/
 │   ├── res/xml/remote_button_service.xml
 │   └── src/com/tvos/launcher/
 │       ├── MainActivity.java         # Home screen, telemetry HUD, dock & top controls
-│       ├── AppCardView.java          # App cards, custom icons & running dots
+│       ├── AppCardView.java          # App cards, glass surfaces & running dots
+│       ├── AppGlyphs.java            # Built-in crisp vector logos for popular TV apps
 │       ├── AmbientBackdropView.java  # Dithered dark background
 │       ├── RemoteButtonService.java  # Key remapper & force-stop overlay
 │       ├── OtaUpdater.java           # GitHub Releases OTA checker & PackageInstaller
