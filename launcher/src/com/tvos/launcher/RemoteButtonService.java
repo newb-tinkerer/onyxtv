@@ -443,7 +443,7 @@ public class RemoteButtonService extends AccessibilityService {
                     }
                 }));
             });
-        }, 450);
+        }, 560);
     }
 
     // --- PURE ONYX ACCESSIBILITY OVERLAY (zero-FBO 60fps fade & hardware-cached spinner) ---
@@ -576,39 +576,37 @@ public class RemoteButtonService extends AccessibilityService {
         overlayCenter = null;
         overlayStatusView = null;
 
-        Runnable fadeBackdrop = () -> {
-            // Stop spinner before backdrop fade so the fullscreen fade runs 100% on RenderThread
-            if (spinnerAnim != null) {
-                spinnerAnim.cancel();
-                spinnerAnim = null;
-            }
-            rootToRemove.animate()
-                .alpha(0f)
-                .setDuration(220)
-                .setInterpolator(new DecelerateInterpolator(1.5f))
-                .withEndAction(() -> {
-                    try {
-                        if (windowManager != null) {
-                            windowManager.removeView(rootToRemove);
-                        }
-                    } catch (Exception ignored) {}
-                    if (onDone != null) onDone.run();
-                })
-                .start();
-        };
+        // Stop spinner before fade starts so both animations run 100% on RenderThread
+        // without any mid-fade UI thread callback hitch.
+        if (spinnerAnim != null) {
+            spinnerAnim.cancel();
+            spinnerAnim = null;
+        }
 
+        DecelerateInterpolator interp = new DecelerateInterpolator(1.8f);
         if (centerToFade != null) {
             centerToFade.animate()
                 .alpha(0f)
-                .scaleX(0.96f)
-                .scaleY(0.96f)
-                .setDuration(100)
-                .setInterpolator(new DecelerateInterpolator(1.5f))
-                .withEndAction(fadeBackdrop)
+                .scaleX(0.95f)
+                .scaleY(0.95f)
+                .setDuration(240)
+                .setInterpolator(interp)
                 .start();
-        } else {
-            fadeBackdrop.run();
         }
+        rootToRemove.animate()
+            .alpha(0f)
+            .setStartDelay(40)
+            .setDuration(380)
+            .setInterpolator(interp)
+            .withEndAction(() -> {
+                try {
+                    if (windowManager != null) {
+                        windowManager.removeView(rootToRemove);
+                    }
+                } catch (Exception ignored) {}
+                if (onDone != null) onDone.run();
+            })
+            .start();
     }
 
     private void removeOverlayImmediate() {
