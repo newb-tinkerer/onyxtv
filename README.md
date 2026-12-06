@@ -2,11 +2,11 @@
 
 # OnyxTV
 
-A ~52 KB minimalist Android TV / Google TV launcher and a set of safe ADB debloat scripts.
+A ~56 KB minimalist Android TV / Google TV launcher and a set of safe ADB debloat scripts.
 
 No ads, no recommendations, no Gradle, no third-party libraries, no root.
 
-[![APK Size](https://img.shields.io/badge/APK-~52_KB-111319?style=flat-square&logo=android&logoColor=white)](launcher/build.sh)
+[![APK Size](https://img.shields.io/badge/APK-~56_KB-111319?style=flat-square&logo=android&logoColor=white)](launcher/build.sh)
 [![Android TV](https://img.shields.io/badge/Android_TV-10--14-111319?style=flat-square)](launcher/AndroidManifest.xml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-111319?style=flat-square)](LICENSE)
 
@@ -22,7 +22,7 @@ No ads, no recommendations, no Gradle, no third-party libraries, no root.
 
 My Chromecast with Google TV (HD) only has ~1.4 GB of usable RAM and 4.4 GB of storage. The stock Google TV home screen constantly reloads ads and recommendations in the background, making the whole box feel sluggish.
 
-I wanted a dead-simple dark launcher that stays out of the way, shows basic system stats at a glance, and lets me kill background apps with one button press. Everything here is plain Java built directly with `aapt2`, `javac`, and `d8`, so the whole APK comes out to around **52 KB**.
+I wanted a dead-simple dark launcher that stays out of the way, shows basic system stats at a glance, and lets me kill background apps with one button press. Everything here is plain Java built directly with `aapt2`, `javac`, and `d8`, so the whole APK comes out to around **56 KB**.
 
 ---
 
@@ -52,6 +52,17 @@ I wanted a dead-simple dark launcher that stays out of the way, shows basic syst
 </div>
 
 On unrooted Android TV 14, third-party apps can't call `forceStopPackage()` directly. Instead, `RemoteButtonService` (an AccessibilityService running in the same process) opens each active app's App Info screen and taps **Force stop → OK** behind a fullscreen overlay so you don't have to watch Android Settings flash by.
+
+---
+
+### Over-the-air updates (`↓`)
+
+<div align="center">
+  <img src="docs/screenshots/ota-update.png" alt="Software Update Dropdown" width="100%" />
+  <sub><em>Clicking ↓ opens a smoked-glass dropdown showing installed vs. available version, scrollable bulleted release notes, and an inline download progress bar.</em></sub>
+</div>
+
+`OtaUpdater` checks the GitHub Releases API in the background without blocking the UI thread. When a newer release is available, the top-bar icon highlights with a blue badge dot and ring; clicking **Update Now** streams the APK directly into Android's `PackageInstaller` for a one-click update—no external updater app or ADB cable required.
 
 ---
 
