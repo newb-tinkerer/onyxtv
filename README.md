@@ -2,11 +2,11 @@
 
 # OnyxTV
 
-A ~40 KB minimalist Android TV / Google TV launcher and a set of safe ADB debloat scripts.
+A ~52 KB minimalist Android TV / Google TV launcher and a set of safe ADB debloat scripts.
 
 No ads, no recommendations, no Gradle, no third-party libraries, no root.
 
-[![APK Size](https://img.shields.io/badge/APK-~40_KB-111319?style=flat-square&logo=android&logoColor=white)](launcher/build.sh)
+[![APK Size](https://img.shields.io/badge/APK-~52_KB-111319?style=flat-square&logo=android&logoColor=white)](launcher/build.sh)
 [![Android TV](https://img.shields.io/badge/Android_TV-10--14-111319?style=flat-square)](launcher/AndroidManifest.xml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-111319?style=flat-square)](LICENSE)
 
@@ -22,7 +22,7 @@ No ads, no recommendations, no Gradle, no third-party libraries, no root.
 
 My Chromecast with Google TV (HD) only has ~1.4 GB of usable RAM and 4.4 GB of storage. The stock Google TV home screen constantly reloads ads and recommendations in the background, making the whole box feel sluggish.
 
-I wanted a dead-simple dark launcher that stays out of the way, shows basic system stats at a glance, and lets me kill background apps with one button press. Everything here is plain Java built directly with `aapt2`, `javac`, and `d8`, so the whole APK comes out to around **40 KB**.
+I wanted a dead-simple dark launcher that stays out of the way, shows basic system stats at a glance, and lets me kill background apps with one button press. Everything here is plain Java built directly with `aapt2`, `javac`, and `d8`, so the whole APK comes out to around **52 KB**.
 
 ---
 
@@ -40,6 +40,7 @@ I wanted a dead-simple dark launcher that stays out of the way, shows basic syst
 - **RAM & Disk:** Live used/total readouts with thin usage bars.
 - **Bluetooth (`ᛒ 1`):** Shows how many Bluetooth devices are currently connected and opens **Remotes & Accessories** when clicked.
 - **Wi-Fi:** Shows connection state (slashed when offline) and opens **Network & Internet**.
+- **Software Updates (`↓`):** Checks GitHub Releases in the background, highlights with a blue dot & ring when a new version is ready, and downloads/installs updates over-the-air via Android's `PackageInstaller`.
 
 ---
 
@@ -116,7 +117,7 @@ If you have multiple ADB devices connected, pass the serial:
 ./launcher/deploy.sh 192.168.1.50:5555
 ```
 
-This builds `launcher/build/onyxtv-launcher.apk`, installs it, grants `BLUETOOTH_CONNECT` and `WRITE_SECURE_SETTINGS`, sets OnyxTV as the default Home & Assistant target, and enables `RemoteButtonService`.
+This builds `launcher/build/onyxtv-launcher.apk`, installs and AOT-compiles it, grants `BLUETOOTH_CONNECT`, `WRITE_SECURE_SETTINGS`, and OTA install permissions, sets OnyxTV as the default Home & Assistant target, and enables `RemoteButtonService`.
 
 ### 2. Optional: OS debloat script
 
@@ -169,6 +170,7 @@ onyxtv/
 │       ├── AppCardView.java          # App cards, custom icons & running dots
 │       ├── AmbientBackdropView.java  # Dithered dark background
 │       ├── RemoteButtonService.java  # Key remapper & force-stop overlay
+│       ├── OtaUpdater.java           # GitHub Releases OTA checker & PackageInstaller
 │       └── AssistTriggerActivity.java# Handles android.intent.action.ASSIST
 ├── scripts/
 │   ├── optimize.sh                   # Reversible OS-level debloat & tuning
