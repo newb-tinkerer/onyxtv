@@ -157,6 +157,7 @@ public class MainActivity extends Activity {
 
     private TextView settingsTitleView;
     private TextView settingsVersionBadge;
+    private SettingRow serviceWarningRow;
     private SettingRow clockRow;
     private SettingRow remoteShortcutsRow;
     private SettingRow hiddenAppsRow;
@@ -177,6 +178,8 @@ public class MainActivity extends Activity {
     private String installedVersionName = "0.3";
     private boolean otaReceiverRegistered = false;
     private boolean pkgReceiverRegistered = false;
+    private boolean screenReceiverRegistered = false;
+    private volatile boolean isResumed = false;
     private String currentLang = OnyxStrings.LANG_EN;
 
     // Onyx-styled long-press app menu overlay
@@ -298,6 +301,24 @@ public class MainActivity extends Activity {
         }
     };
 
+    private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            String action = intent.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                handler.removeCallbacks(statusTicker);
+            } else if (Intent.ACTION_SCREEN_ON.equals(action) && isResumed && !isActivityDestroyed) {
+                handler.removeCallbacks(statusTicker);
+                updateClock();
+                updateSystemStatsAsync();
+                updateWifiStatusAsync();
+                updateBluetoothStatusAsync();
+                handler.postDelayed(statusTicker, 1500);
+            }
+        }
+    };
+
     private final BroadcastReceiver bluetoothReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -311,7 +332,7 @@ public class MainActivity extends Activity {
         public void run() {
             updateClock();
             updateSystemStatsAsync();
-            updateWifiStatus();
+            updateWifiStatusAsync();
             updateBluetoothStatusAsync();
             refreshRunningDotsAsync();
             handler.postDelayed(this, 4000);
@@ -533,11 +554,12 @@ public class MainActivity extends Activity {
         }
         registerOtaReceiver();
         registerPackageReceiver();
+        registerScreenReceiver();
         refreshSettingsDropdownContent();
 
         updateClock();
         updateSystemStatsAsync();
-        updateWifiStatus();
+        updateWifiStatusAsync();
         updateBluetoothStatusAsync();
         loadAppsAsync();
 
@@ -564,6 +586,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        isResumed = true;
         pendingAppInfoPkg = null;
         if (getIntent() != null && getIntent().hasExtra("demo_carousel")) {
             demoCarouselMode = getIntent().getBooleanExtra("demo_carousel", false);
@@ -571,7 +594,7 @@ public class MainActivity extends Activity {
         registerBluetoothReceiver();
         updateClock();
         updateSystemStatsAsync();
-        updateWifiStatus();
+        updateWifiStatusAsync();
         updateBluetoothStatusAsync();
         handler.removeCallbacks(statusTicker);
         // Prime CPU delta after return/overlay transitions settle, then tick every 4s
@@ -586,6 +609,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        isResumed = false;
         cancelRemoteKeyCapture();
         handler.removeCallbacks(statusTicker);
         unregisterBluetoothReceiver();
@@ -597,6 +621,7 @@ public class MainActivity extends Activity {
         cancelRemoteKeyCapture();
         unregisterOtaReceiver();
         unregisterPackageReceiver();
+        unregisterScreenReceiver();
         handler.removeCallbacksAndMessages(null);
         bgExecutor.shutdownNow();
         super.onDestroy();
@@ -757,6 +782,25 @@ public class MainActivity extends Activity {
             unregisterReceiver(packageReceiver);
         } catch (Exception ignored) {}
         pkgReceiverRegistered = false;
+    }
+
+    private void registerScreenReceiver() {
+        if (screenReceiverRegistered) return;
+        try {
+            IntentFilter f = new IntentFilter();
+            f.addAction(Intent.ACTION_SCREEN_OFF);
+            f.addAction(Intent.ACTION_SCREEN_ON);
+            registerReceiver(screenReceiver, f);
+            screenReceiverRegistered = true;
+        } catch (Exception ignored) {}
+    }
+
+    private void unregisterScreenReceiver() {
+        if (!screenReceiverRegistered) return;
+        try {
+            unregisterReceiver(screenReceiver);
+        } catch (Exception ignored) {}
+        screenReceiverRegistered = false;
     }
 
     private void registerBluetoothReceiver() {
@@ -1676,6 +1720,40 @@ public class MainActivity extends Activity {
         settingsMainPage = new LinearLayout(this);
         settingsMainPage.setOrientation(LinearLayout.VERTICAL);
 
+        serviceWarningRow = new SettingRow(this, str("set_service_off"), str("set_service_fix"), () -> {
+            closeActiveDropdown(false);
+            openAccessibilitySettings();
+        });
+        serviceWarningRow.labelView.setTextColor(0xFFF2C14E);
+        serviceWarningRow.valueView.setTextColor(0xFFF2C14E);
+        serviceWarningRow.root.setOnFocusChangeListener((v, hasFocus) -> {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.RECTANGLE);
+            bg.setCornerRadius(dp(10));
+            if (hasFocus) {
+                bg.setColor(0xFFF2C14E);
+            } else {
+                bg.setColor(0x1AF2C14E);
+                bg.setStroke(dp(1), 0x44F2C14E);
+            }
+            serviceWarningRow.root.setBackground(bg);
+            int txt = hasFocus ? Color.BLACK : 0xFFF2C14E;
+            serviceWarningRow.labelView.setTextColor(txt);
+            serviceWarningRow.valueView.setTextColor(txt);
+        });
+        GradientDrawable warnInitBg = new GradientDrawable();
+        warnInitBg.setShape(GradientDrawable.RECTANGLE);
+        warnInitBg.setCornerRadius(dp(10));
+        warnInitBg.setColor(0x1AF2C14E);
+        warnInitBg.setStroke(dp(1), 0x44F2C14E);
+        serviceWarningRow.root.setBackground(warnInitBg);
+        serviceWarningRow.root.setVisibility(View.GONE);
+        LinearLayout.LayoutParams warnLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        warnLp.bottomMargin = dp(6);
+        settingsMainPage.addView(serviceWarningRow.root, warnLp);
+
         clockRow = new SettingRow(this, str("set_clock"), "", null);
         settingsMainPage.addView(clockRow.root, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1899,6 +1977,9 @@ public class MainActivity extends Activity {
     private List<View> collectSettingsFocusables() {
         List<View> list = new ArrayList<>();
         if (settingsPage == SETTINGS_PAGE_MAIN) {
+            if (serviceWarningRow != null && serviceWarningRow.root.getVisibility() == View.VISIBLE) {
+                list.add(serviceWarningRow.root);
+            }
             if (clockRow != null) list.add(clockRow.root);
             if (remoteShortcutsRow != null) list.add(remoteShortcutsRow.root);
             if (hiddenAppsRow != null) list.add(hiddenAppsRow.root);
@@ -2285,7 +2366,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void openAccessibilitySettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            Intent fallback = new Intent(Settings.ACTION_SETTINGS);
+            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(fallback);
+        }
+    }
+
     private void refreshSettingsDropdownContent() {
+        if (serviceWarningRow != null) {
+            serviceWarningRow.root.setVisibility(RemoteButtonService.isReady() ? View.GONE : View.VISIBLE);
+        }
         if (clockRow != null) {
             int mode = OnyxPrefs.getClockMode(this);
             String modeLabel = mode == OnyxPrefs.CLOCK_24H
@@ -2613,24 +2709,32 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void updateWifiStatus() {
-        try {
-            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+    private void updateWifiStatusAsync() {
+        if (isActivityDestroyed) return;
+        bgExecutor.execute(() -> {
             boolean wifiConnected = false;
-            if (cm != null) {
-                Network active = cm.getActiveNetwork();
-                if (active != null) {
-                    NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-                    if (caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                            || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) {
-                        wifiConnected = true;
+            try {
+                ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    Network active = cm.getActiveNetwork();
+                    if (active != null) {
+                        NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                        if (caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                                || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) {
+                            wifiConnected = true;
+                        }
                     }
                 }
+            } catch (Exception ignored) {
+                wifiConnected = true;
             }
-            wifiIcon.setConnected(wifiConnected);
-        } catch (Exception ignored) {
-            wifiIcon.setConnected(true);
-        }
+            final boolean fConnected = wifiConnected;
+            handler.post(() -> {
+                if (!isActivityDestroyed && wifiIcon != null) {
+                    wifiIcon.setConnected(fConnected);
+                }
+            });
+        });
     }
 
     private void updateBluetoothStatusAsync() {

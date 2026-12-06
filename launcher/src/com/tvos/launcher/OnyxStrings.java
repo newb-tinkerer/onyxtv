@@ -109,6 +109,8 @@ public final class OnyxStrings {
         en.put("set_remote_press", "Press any remote button… (Back to cancel)");
         en.put("set_remote_remove", "Remove");
         en.put("set_remote_empty", "No remapped buttons yet.");
+        en.put("set_service_off", "Remote Service Off");
+        en.put("set_service_fix", "Enable ›");
         en.put("set_back", "← Back");
         en.put("sub_jellyfin", "Personal Media Server");
         en.put("sub_youtube", "Watch & Stream");
@@ -122,6 +124,12 @@ public final class OnyxStrings {
         en.put("sub_disney", "Movies & Originals");
         en.put("sub_prime", "Prime Video");
         en.put("sub_vlc", "Media Player");
+        en.put("sub_appletv", "Originals & Cinema");
+        en.put("sub_max", "Movies & Series");
+        en.put("sub_emby", "Media Server");
+        en.put("sub_moonlight", "PC Game Streaming");
+        en.put("sub_tivimate", "Live TV & IPTV");
+        en.put("sub_crunchyroll", "Anime Streaming");
         en.put("sub_playstore", "Apps & Updates");
         en.put("sub_settings", "System Preferences");
         en.put("upd_title", "Software Update");
@@ -228,6 +236,8 @@ public final class OnyxStrings {
         ro.put("set_remote_press", "Apasă orice buton de pe telecomandă… (Înapoi pt. anulare)");
         ro.put("set_remote_remove", "Șterge");
         ro.put("set_remote_empty", "Niciun buton mapat.");
+        ro.put("set_service_off", "Serviciu Telecomandă Oprit");
+        ro.put("set_service_fix", "Activează ›");
         ro.put("set_back", "← Înapoi");
         ro.put("sub_jellyfin", "Server Media Personal");
         ro.put("sub_youtube", "Video și Streaming");
@@ -241,6 +251,12 @@ public final class OnyxStrings {
         ro.put("sub_disney", "Filme și Originale");
         ro.put("sub_prime", "Prime Video");
         ro.put("sub_vlc", "Player Media");
+        ro.put("sub_appletv", "Originale și Cinema");
+        ro.put("sub_max", "Filme și Seriale");
+        ro.put("sub_emby", "Server Media");
+        ro.put("sub_moonlight", "Streaming Jocuri PC");
+        ro.put("sub_tivimate", "TV Live și IPTV");
+        ro.put("sub_crunchyroll", "Streaming Anime");
         ro.put("sub_playstore", "Aplicații și Actualizări");
         ro.put("sub_settings", "Preferințe Sistem");
         ro.put("upd_title", "Actualizare Software");
@@ -347,6 +363,8 @@ public final class OnyxStrings {
         de.put("set_remote_press", "Beliebige Taste drücken… (Zurück zum Abbrechen)");
         de.put("set_remote_remove", "Entfernen");
         de.put("set_remote_empty", "Noch keine Tasten belegt.");
+        de.put("set_service_off", "Fernbedienungsdienst aus");
+        de.put("set_service_fix", "Aktivieren ›");
         de.put("set_back", "← Zurück");
         de.put("sub_jellyfin", "Persönlicher Medienserver");
         de.put("sub_youtube", "Videos & Streaming");
@@ -360,6 +378,12 @@ public final class OnyxStrings {
         de.put("sub_disney", "Filme & Originale");
         de.put("sub_prime", "Prime Video");
         de.put("sub_vlc", "Medienplayer");
+        de.put("sub_appletv", "Originale & Kino");
+        de.put("sub_max", "Filme & Serien");
+        de.put("sub_emby", "Medienserver");
+        de.put("sub_moonlight", "PC-Game-Streaming");
+        de.put("sub_tivimate", "Live-TV & IPTV");
+        de.put("sub_crunchyroll", "Anime-Streaming");
         de.put("sub_playstore", "Apps & Updates");
         de.put("sub_settings", "Systemeinstellungen");
         de.put("upd_title", "Software-Update");
@@ -466,6 +490,8 @@ public final class OnyxStrings {
         es.put("set_remote_press", "Pulsa cualquier botón del mando… (Atrás para cancelar)");
         es.put("set_remote_remove", "Quitar");
         es.put("set_remote_empty", "No hay botones asignados.");
+        es.put("set_service_off", "Servicio del Mando Desactivado");
+        es.put("set_service_fix", "Activar ›");
         es.put("set_back", "← Atrás");
         es.put("sub_jellyfin", "Servidor Multimedia");
         es.put("sub_youtube", "Ver y Transmitir");
@@ -479,6 +505,12 @@ public final class OnyxStrings {
         es.put("sub_disney", "Películas y Originales");
         es.put("sub_prime", "Prime Video");
         es.put("sub_vlc", "Reproductor Multimedia");
+        es.put("sub_appletv", "Originales y Cine");
+        es.put("sub_max", "Películas y Series");
+        es.put("sub_emby", "Servidor Multimedia");
+        es.put("sub_moonlight", "Streaming de Juegos PC");
+        es.put("sub_tivimate", "TV en Directo e IPTV");
+        es.put("sub_crunchyroll", "Streaming de Anime");
         es.put("sub_playstore", "Apps y Actualizaciones");
         es.put("sub_settings", "Preferencias del Sistema");
         es.put("upd_title", "Actualización");
@@ -585,6 +617,8 @@ public final class OnyxStrings {
         fr.put("set_remote_press", "Appuyez sur un bouton… (Retour pour annuler)");
         fr.put("set_remote_remove", "Retirer");
         fr.put("set_remote_empty", "Aucun bouton mappé.");
+        fr.put("set_service_off", "Service Télécommande Inactif");
+        fr.put("set_service_fix", "Activer ›");
         fr.put("set_back", "← Retour");
         fr.put("sub_jellyfin", "Serveur Média Personnel");
         fr.put("sub_youtube", "Vidéos et Streaming");
@@ -598,6 +632,12 @@ public final class OnyxStrings {
         fr.put("sub_disney", "Films et Originaux");
         fr.put("sub_prime", "Prime Video");
         fr.put("sub_vlc", "Lecteur Multimédia");
+        fr.put("sub_appletv", "Originaux et Cinéma");
+        fr.put("sub_max", "Films et Séries");
+        fr.put("sub_emby", "Serveur Média");
+        fr.put("sub_moonlight", "Streaming Jeux PC");
+        fr.put("sub_tivimate", "TV en Direct et IPTV");
+        fr.put("sub_crunchyroll", "Streaming Anime");
         fr.put("sub_playstore", "Apps et Mises à jour");
         fr.put("sub_settings", "Préférences Système");
         fr.put("upd_title", "Mise à jour");
@@ -704,6 +744,8 @@ public final class OnyxStrings {
         it.put("set_remote_press", "Premi un tasto del telecomando… (Indietro per annullare)");
         it.put("set_remote_remove", "Rimuovi");
         it.put("set_remote_empty", "Nessun tasto mappato.");
+        it.put("set_service_off", "Servizio Telecomando Disattivo");
+        it.put("set_service_fix", "Attiva ›");
         it.put("set_back", "← Indietro");
         it.put("sub_jellyfin", "Media Server Personale");
         it.put("sub_youtube", "Video e Streaming");
@@ -717,6 +759,12 @@ public final class OnyxStrings {
         it.put("sub_disney", "Film e Originali");
         it.put("sub_prime", "Prime Video");
         it.put("sub_vlc", "Lettore Multimediale");
+        it.put("sub_appletv", "Originali e Cinema");
+        it.put("sub_max", "Film e Serie");
+        it.put("sub_emby", "Media Server");
+        it.put("sub_moonlight", "Streaming Giochi PC");
+        it.put("sub_tivimate", "TV Live e IPTV");
+        it.put("sub_crunchyroll", "Streaming Anime");
         it.put("sub_playstore", "App e Aggiornamenti");
         it.put("sub_settings", "Preferenze di Sistema");
         it.put("upd_title", "Aggiornamento");
@@ -817,6 +865,14 @@ public final class OnyxStrings {
             case "com.disney.disneyplus": return get(lang, "sub_disney");
             case "com.amazon.amazonvideo.livingroom": return get(lang, "sub_prime");
             case "org.videolan.vlc": return get(lang, "sub_vlc");
+            case "com.apple.atve.androidtv.appletv": return get(lang, "sub_appletv");
+            case "com.wbd.stream":
+            case "com.hbo.hbonow": return get(lang, "sub_max");
+            case "tv.emby.embyatv": return get(lang, "sub_emby");
+            case "com.limelight":
+            case "com.limelight.noir": return get(lang, "sub_moonlight");
+            case "ar.tvplayer.tv": return get(lang, "sub_tivimate");
+            case "com.crunchyroll.crunchyroid": return get(lang, "sub_crunchyroll");
             case "com.android.vending": return get(lang, "sub_playstore");
             case "com.android.tv.settings": return get(lang, "sub_settings");
             default: return get(lang, "app_default_sub");

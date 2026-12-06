@@ -37,6 +37,14 @@ public final class AppGlyphs {
             case "com.disney.disneyplus":
             case "com.amazon.amazonvideo.livingroom":
             case "org.videolan.vlc":
+            case "com.apple.atve.androidtv.appletv":
+            case "com.wbd.stream":
+            case "com.hbo.hbonow":
+            case "tv.emby.embyatv":
+            case "com.limelight":
+            case "com.limelight.noir":
+            case "ar.tvplayer.tv":
+            case "com.crunchyroll.crunchyroid":
                 return true;
             default:
                 return false;
@@ -99,6 +107,32 @@ public final class AppGlyphs {
                 break;
             case "org.videolan.vlc":
                 v = new VlcGlyphView(ctx);
+                break;
+            case "com.apple.atve.androidtv.appletv":
+                v = new AppleTvGlyphView(ctx);
+                w = (int) (iconSize * 1.24f);
+                h = (int) (iconSize * 0.90f);
+                break;
+            case "com.wbd.stream":
+            case "com.hbo.hbonow":
+                v = new MaxGlyphView(ctx);
+                w = (int) (iconSize * 1.38f);
+                h = (int) (iconSize * 0.72f);
+                break;
+            case "tv.emby.embyatv":
+                v = new EmbyGlyphView(ctx);
+                break;
+            case "com.limelight":
+            case "com.limelight.noir":
+                v = new MoonlightGlyphView(ctx);
+                break;
+            case "ar.tvplayer.tv":
+                v = new TiviMateGlyphView(ctx);
+                w = (int) (iconSize * 1.18f);
+                h = (int) (iconSize * 0.92f);
+                break;
+            case "com.crunchyroll.crunchyroid":
+                v = new CrunchyrollGlyphView(ctx);
                 break;
             default:
                 return null;
@@ -662,6 +696,227 @@ public final class AppGlyphs {
             canvas.drawPath(conePath, orangePaint);
             canvas.drawPath(stripe1, whitePaint);
             canvas.drawPath(stripe2, whitePaint);
+        }
+    }
+
+    /** Apple TV: minimalist crisp white "tv" emblem. */
+    private static class AppleTvGlyphView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path vPath = new Path();
+
+        AppleTvGlyphView(Context context) {
+            super(context);
+            paint.setColor(0xF5FFFFFF);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w <= 0 || h <= 0) return;
+            paint.setStrokeWidth(Math.max(4f, h * 0.13f));
+            vPath.reset();
+            // 't'
+            vPath.moveTo(w * 0.25f, h * 0.16f);
+            vPath.lineTo(w * 0.25f, h * 0.74f);
+            vPath.quadTo(w * 0.25f, h * 0.84f, w * 0.36f, h * 0.84f);
+            vPath.moveTo(w * 0.14f, h * 0.36f);
+            vPath.lineTo(w * 0.36f, h * 0.36f);
+            // 'v'
+            vPath.moveTo(w * 0.50f, h * 0.36f);
+            vPath.lineTo(w * 0.68f, h * 0.84f);
+            vPath.lineTo(w * 0.86f, h * 0.36f);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            canvas.drawPath(vPath, paint);
+        }
+    }
+
+    /** Max: bold royal-blue to white gradient "max" wordmark with signature dot. */
+    private static class MaxGlyphView extends View {
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        MaxGlyphView(Context context) {
+            super(context);
+            textPaint.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD));
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            dotPaint.setColor(0xFF4EA8FF);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w <= 0 || h <= 0) return;
+            textPaint.setTextSize(h * 0.84f);
+            textPaint.setShader(new LinearGradient(
+                0, 0, w, h,
+                new int[]{0xFF3E7BFF, 0xFF7CB8FF, 0xFFFFFFFF},
+                new float[]{0f, 0.55f, 1f},
+                Shader.TileMode.CLAMP
+            ));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            float baseline = h * 0.78f;
+            canvas.drawText("max", w * 0.5f, baseline, textPaint);
+            canvas.drawCircle(w * 0.525f, h * 0.55f, Math.max(2.5f, h * 0.075f), dotPaint);
+        }
+    }
+
+    /** Emby: signature emerald rounded diamond with crisp white play triangle. */
+    private static class EmbyGlyphView extends View {
+        private final Paint greenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint whitePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path diamondPath = new Path();
+        private final Path playPath = new Path();
+
+        EmbyGlyphView(Context context) {
+            super(context);
+            greenPaint.setColor(0xFF52B54B);
+            whitePaint.setColor(Color.WHITE);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w <= 0 || h <= 0) return;
+            diamondPath.reset();
+            diamondPath.moveTo(w * 0.50f, h * 0.08f);
+            diamondPath.lineTo(w * 0.92f, h * 0.50f);
+            diamondPath.lineTo(w * 0.50f, h * 0.92f);
+            diamondPath.lineTo(w * 0.08f, h * 0.50f);
+            diamondPath.close();
+
+            playPath.reset();
+            playPath.moveTo(w * 0.42f, h * 0.34f);
+            playPath.lineTo(w * 0.67f, h * 0.50f);
+            playPath.lineTo(w * 0.42f, h * 0.66f);
+            playPath.close();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            canvas.drawPath(diamondPath, greenPaint);
+            canvas.drawPath(playPath, whitePaint);
+        }
+    }
+
+    /** Moonlight: luminous silver-blue crescent moon with subtle star. */
+    private static class MoonlightGlyphView extends View {
+        private final Paint moonPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint starPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path moonPath = new Path();
+
+        MoonlightGlyphView(Context context) {
+            super(context);
+            starPaint.setColor(0xFFDCEBFF);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w <= 0 || h <= 0) return;
+            moonPaint.setShader(new LinearGradient(
+                0, 0, w, h,
+                new int[]{0xFFE8F2FF, 0xFF7CB8FF},
+                null,
+                Shader.TileMode.CLAMP
+            ));
+            moonPath.reset();
+            moonPath.setFillType(Path.FillType.EVEN_ODD);
+            float r = Math.min(w, h) * 0.40f;
+            moonPath.addCircle(w * 0.48f, h * 0.52f, r, Path.Direction.CW);
+            moonPath.addCircle(w * 0.62f, h * 0.40f, r * 0.80f, Path.Direction.CCW);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            canvas.drawPath(moonPath, moonPaint);
+            canvas.drawCircle(getWidth() * 0.72f, getHeight() * 0.28f, Math.max(2.5f, getWidth() * 0.055f), starPaint);
+        }
+    }
+
+    /** TiviMate: sleek cyan-blue rounded TV bezel with play triangle. */
+    private static class TiviMateGlyphView extends View {
+        private final Paint framePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint playPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF tvRect = new RectF();
+        private final Path playPath = new Path();
+
+        TiviMateGlyphView(Context context) {
+            super(context);
+            framePaint.setStyle(Paint.Style.STROKE);
+            framePaint.setStrokeCap(Paint.Cap.ROUND);
+            playPaint.setColor(0xF5FFFFFF);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w <= 0 || h <= 0) return;
+            float stroke = Math.max(3.5f, h * 0.095f);
+            framePaint.setStrokeWidth(stroke);
+            framePaint.setShader(new LinearGradient(
+                0, 0, w, h,
+                new int[]{0xFF38BDF8, 0xFF2563EB},
+                null,
+                Shader.TileMode.CLAMP
+            ));
+            tvRect.set(w * 0.10f, h * 0.14f, w * 0.90f, h * 0.76f);
+
+            playPath.reset();
+            playPath.moveTo(w * 0.43f, h * 0.31f);
+            playPath.lineTo(w * 0.64f, h * 0.45f);
+            playPath.lineTo(w * 0.43f, h * 0.59f);
+            playPath.close();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            canvas.drawRoundRect(tvRect, h * 0.12f, h * 0.12f, framePaint);
+            canvas.drawLine(w * 0.32f, h * 0.88f, w * 0.68f, h * 0.88f, framePaint);
+            canvas.drawPath(playPath, playPaint);
+        }
+    }
+
+    /** Crunchyroll: signature vibrant orange crescent ring emblem. */
+    private static class CrunchyrollGlyphView extends View {
+        private final Paint orangePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint whitePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path ringPath = new Path();
+
+        CrunchyrollGlyphView(Context context) {
+            super(context);
+            orangePaint.setColor(0xFFF47521);
+            whitePaint.setColor(0xFF14161D);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w <= 0 || h <= 0) return;
+            ringPath.reset();
+            ringPath.setFillType(Path.FillType.EVEN_ODD);
+            float r = Math.min(w, h) * 0.42f;
+            ringPath.addCircle(w * 0.50f, h * 0.50f, r, Path.Direction.CW);
+            ringPath.addCircle(w * 0.56f, h * 0.54f, r * 0.64f, Path.Direction.CCW);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            canvas.drawPath(ringPath, orangePaint);
+            float r = Math.min(getWidth(), getHeight()) * 0.14f;
+            canvas.drawCircle(getWidth() * 0.68f, getHeight() * 0.38f, r, whitePaint);
         }
     }
 }
