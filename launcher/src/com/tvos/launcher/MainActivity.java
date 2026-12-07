@@ -1,5 +1,6 @@
 package com.tvos.launcher;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.bluetooth.BluetoothAdapter;
@@ -15,8 +16,11 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
@@ -42,6 +46,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -49,10 +54,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileReader;
 import java.lang.reflect.Method;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -73,8 +74,8 @@ import java.util.concurrent.Executors;
 
 /**
  * OnyxTV home activity.
- * Displays clock, live CPU/RAM/disk stats, quick controls (refresh, Bluetooth, Wi-Fi),
- * spotlight text, and the app dock / carousel.
+ * Displays clock, event-driven RAM/disk stats, quick controls (Bluetooth, Wi-Fi, OnyxTV Settings),
+ * spotlight text, and the app dock / full-bleed carousel.
  */
 public class MainActivity extends Activity {
 
@@ -84,13 +85,14 @@ public class MainActivity extends Activity {
     private static final Typeface SANS_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private static final Typeface SANS_REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
 
+    private FrameLayout rootContainer;
+    private LinearLayout mainContent;
     private AmbientBackdropView backdrop;
     private TextView dateView;
     private TextView clockView;
     private TextView clockAmPmView;
 
-    // Top-right telemetry HUD
-    private MetricItem cpuMetric;
+    // Top-right telemetry HUD (event-driven RAM & Disk, zero background polling)
     private MetricItem ramMetric;
     private MetricItem storageMetric;
 
@@ -99,20 +101,28 @@ public class MainActivity extends Activity {
     private LinearLayout bluetoothButton;
     private TopBarIcons.BluetoothIconView bluetoothIcon;
     private TextView bluetoothCountView;
+    private GradientDrawable btNormalBg;
+    private GradientDrawable btActiveBg;
+    private GradientDrawable btFocusedBg;
     private FrameLayout wifiButton;
     private TopBarIcons.WifiIconView wifiIcon;
+    private GradientDrawable wifiNormalBg;
+    private GradientDrawable wifiActiveBg;
+    private GradientDrawable wifiFocusedBg;
     private FrameLayout settingsButton;
     private TopBarIcons.LauncherSettingsIconView settingsIcon;
     private GradientDrawable settingsNormalBg;
+    private GradientDrawable settingsActiveBg;
     private GradientDrawable settingsAlertBg;
     private GradientDrawable settingsFocusedBg;
 
-    // Floating top-bar dropdowns (shared single-active state)
+    // Floating top-bar dropdowns (lazily inflated, shared single-active state)
     private static final int DROPDOWN_NONE = 0;
     private static final int DROPDOWN_BT = 1;
     private static final int DROPDOWN_WIFI = 2;
     private static final int DROPDOWN_SETTINGS = 3;
     private int activeDropdown = DROPDOWN_NONE;
+    private View dropdownScrim;
 
     // Bluetooth dropdown UI
     private LinearLayout btDropdown;
@@ -173,6 +183,7 @@ public class MainActivity extends Activity {
     private TextView updateActionBtn;
     private boolean isCheckingUpdate = false;
     private boolean isDownloadingUpdate = false;
+    private boolean otaCheckSucceeded = false;
     private OtaUpdater.ReleaseInfo latestRelease = null;
     private long lastUpdateCheckMs = 0L;
     private String installedVersionName = "1.0";
@@ -182,6 +193,8 @@ public class MainActivity extends Activity {
     private boolean timeReceiverRegistered = false;
     private boolean networkCallbackRegistered = false;
     private ConnectivityManager.NetworkCallback networkCallback;
+    private volatile boolean lastNetConnected = true;
+    private volatile boolean lastNetEthernet = false;
     private volatile boolean appsDirty = true;
     private volatile boolean isResumed = false;
     private String currentLang = OnyxStrings.LANG_EN;
@@ -224,12 +237,15 @@ public class MainActivity extends Activity {
     private int dockGapPx = 0;
     private boolean isRearrangingApps = false;
     private AppCardView grabbedCard = null;
+    private ValueAnimator rearrangeWiggleAnim;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor(r -> new Thread(() -> {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
         r.run();
     }, "OnyxTV-MainBg"));
+    private final ActivityManager.MemoryInfo reusableMemInfo = new ActivityManager.MemoryInfo();
+    private final Map<String, Drawable> appIconCache = new HashMap<>();
     private SimpleDateFormat timeFmt24 = new SimpleDateFormat("HH:mm", Locale.US);
     private SimpleDateFormat timeFmt12 = new SimpleDateFormat("h:mm", Locale.US);
     private SimpleDateFormat amPmFmt = new SimpleDateFormat("a", Locale.US);
@@ -245,19 +261,10 @@ public class MainActivity extends Activity {
     private String lastDateStr = "";
     private volatile boolean isActivityDestroyed = false;
 
-    // Previous CPU samples for accurate delta utilization
-    private long prevCpuTotal = -1;
-    private long prevCpuIdle = -1;
-    private boolean procStatBlocked = false;
-    private long prevIdleUsSum = -1;
-    private long prevIdleSampleNs = -1;
-    private File[] cachedIdleFiles = null;
-    private int cachedIdleCores = 0;
-    private boolean idleFilesScanned = false;
-    private final byte[] sysfsBuf = new byte[64];
-
     private static Method cachedBtIsConnectedMethod = null;
     private static boolean btIsConnectedChecked = false;
+    private static Method cachedBtGetBatteryMethod = null;
+    private static boolean btGetBatteryChecked = false;
 
     private static final Map<String, Integer> PINNED_PRIORITY = new HashMap<>();
 
@@ -303,19 +310,24 @@ public class MainActivity extends Activity {
     private final BroadcastReceiver packageReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            Uri data = intent != null ? intent.getData() : null;
+            String changedPkg = data != null ? data.getSchemeSpecificPart() : null;
+            if (changedPkg != null) {
+                synchronized (appIconCache) {
+                    appIconCache.remove(changedPkg);
+                }
+            }
             appsDirty = true;
             synchronized (lastLoadedPackages) {
                 lastLoadedPackages.clear();
             }
             loadAppsAsync();
-            updateSystemStatsAsync(true);
+            updateSystemStatsAsync();
 
             if (intent != null && Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())
                     && !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
-                Uri data = intent.getData();
-                String removedPkg = data != null ? data.getSchemeSpecificPart() : null;
                 String watched = pendingAppInfoPkg;
-                if (removedPkg != null && removedPkg.equals(watched)) {
+                if (changedPkg != null && changedPkg.equals(watched)) {
                     pendingAppInfoPkg = null;
                     if (!RemoteButtonService.returnToHome()) {
                         try {
@@ -337,14 +349,16 @@ public class MainActivity extends Activity {
             if (intent == null) return;
             String action = intent.getAction();
             if (Intent.ACTION_SCREEN_OFF.equals(action)) {
-                handler.removeCallbacks(statusTicker);
+                stopRearrangeWiggleAnimator();
             } else if (Intent.ACTION_SCREEN_ON.equals(action) && isResumed && !isActivityDestroyed) {
-                handler.removeCallbacks(statusTicker);
                 updateClock();
                 updateSystemStatsAsync();
                 updateWifiStatusAsync();
                 updateBluetoothStatusAsync();
-                handler.postDelayed(statusTicker, 1500);
+                refreshRunningDotsAsync();
+                if (isRearrangingApps) {
+                    startRearrangeWiggleAnimator();
+                }
             }
         }
     };
@@ -364,15 +378,6 @@ public class MainActivity extends Activity {
         }
     };
 
-    private final Runnable statusTicker = new Runnable() {
-        @Override
-        public void run() {
-            updateSystemStatsAsync(false);
-            refreshRunningDotsAsync();
-            handler.postDelayed(this, 4000);
-        }
-    };
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -387,6 +392,7 @@ public class MainActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
+        rootContainer = root;
 
         // 1. Seamless dithered pure Onyx backdrop
         backdrop = new AmbientBackdropView(this);
@@ -406,6 +412,7 @@ public class MainActivity extends Activity {
         content.setPadding(dp(PAGE_PAD_H_DP), dp(34), dp(PAGE_PAD_H_DP), dp(42));
         content.setClipChildren(false);
         content.setClipToPadding(false);
+        mainContent = content;
 
         // --- TOP BAR: Left (Date + Big Clock) | Right (Telemetry Pill + Bluetooth Pill + Wi-Fi) ---
         LinearLayout topBar = new LinearLayout(this);
@@ -425,7 +432,7 @@ public class MainActivity extends Activity {
 
         dateView = new TextView(this);
         dateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f);
-        dateView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        dateView.setTypeface(SANS_LIGHT);
         dateView.setTextColor(0xA6FFFFFF);
         dateView.setLetterSpacing(0.03f);
         dateView.setSingleLine(true);
@@ -441,7 +448,7 @@ public class MainActivity extends Activity {
 
         clockView = new TextView(this);
         clockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 112f);
-        clockView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        clockView.setTypeface(SANS_LIGHT);
         clockView.setTextColor(0xF5FFFFFF);
         clockView.setLetterSpacing(-0.035f);
         clockView.setIncludeFontPadding(false);
@@ -565,25 +572,7 @@ public class MainActivity extends Activity {
         content.addView(dockHost);
         root.addView(content);
 
-        // 3. Floating top-bar dropdowns (Bluetooth, Wi-Fi, OnyxTV Settings) & App Long-Press Menu
-        btDropdown = buildBluetoothDropdown();
-        root.addView(btDropdown);
-        wifiDropdown = buildWifiDropdown();
-        root.addView(wifiDropdown);
-        settingsDropdown = buildSettingsDropdown();
-        root.addView(settingsDropdown);
-        appMenuOverlay = buildAppMenuOverlay();
-        root.addView(appMenuOverlay);
-
-        uninstallScrim = new View(this);
-        uninstallScrim.setLayoutParams(new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-        ));
-        uninstallScrim.setBackgroundColor(0xFF0A0B0F);
-        uninstallScrim.setVisibility(View.GONE);
-        uninstallScrim.setAlpha(0f);
-        root.addView(uninstallScrim);
-
+        // Floating dropdowns, app menu & scrims are lazily inflated on first open
         setContentView(root);
 
         try {
@@ -592,39 +581,14 @@ public class MainActivity extends Activity {
                 installedVersionName = pi.versionName;
             }
         } catch (Exception ignored) {}
-        if (settingsVersionBadge != null) {
-            settingsVersionBadge.setText("v" + installedVersionName);
-        }
         registerOtaReceiver();
         registerPackageReceiver();
         registerScreenReceiver();
-        refreshSettingsDropdownContent();
 
         updateClock();
-        updateSystemStatsAsync();
-        updateWifiStatusAsync();
-        updateBluetoothStatusAsync();
-        loadAppsAsync();
 
         // Check GitHub Releases after initial UI settles
         handler.postDelayed(() -> triggerUpdateCheck(false), 2500);
-    }
-
-    private volatile boolean demoCarouselMode = false;
-
-    @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-        boolean nextDemo = intent != null && intent.getBooleanExtra("demo_carousel", false);
-        if (nextDemo != demoCarouselMode) {
-            demoCarouselMode = nextDemo;
-            appsDirty = true;
-            synchronized (lastLoadedPackages) {
-                lastLoadedPackages.clear();
-            }
-            loadAppsAsync();
-        }
     }
 
     @Override
@@ -636,26 +600,24 @@ public class MainActivity extends Activity {
             handler.removeCallbacks(hideUninstallScrimRunnable);
             handler.postDelayed(hideUninstallScrimRunnable, 220);
         }
-        if (getIntent() != null && getIntent().hasExtra("demo_carousel")) {
-            demoCarouselMode = getIntent().getBooleanExtra("demo_carousel", false);
-        }
         registerBluetoothReceiver();
         registerTimeReceiver();
         registerNetworkCallback();
         updateClock();
-        updateSystemStatsAsync(true);
+        updateSystemStatsAsync();
         updateWifiStatusAsync();
         updateBluetoothStatusAsync();
-        handler.removeCallbacks(statusTicker);
-        // Prime CPU delta after return/overlay transitions settle, then tick every 4s
-        handler.postDelayed(statusTicker, 1500);
         if (appsDirty) {
             loadAppsAsync();
         } else {
             refreshRunningDotsAsync();
         }
-        // Periodically re-check GitHub Releases every 6 hours
-        if (lastUpdateCheckMs > 0 && (System.currentTimeMillis() - lastUpdateCheckMs) > 6L * 60L * 60L * 1000L) {
+        if (isRearrangingApps) {
+            startRearrangeWiggleAnimator();
+        }
+        // Periodically re-check GitHub Releases every 6 hours (or retry if no check succeeded yet)
+        if ((!otaCheckSucceeded && lastUpdateCheckMs == 0L)
+                || (otaCheckSucceeded && (System.currentTimeMillis() - lastUpdateCheckMs) > 6L * 60L * 60L * 1000L)) {
             handler.postDelayed(() -> triggerUpdateCheck(false), 2500);
         }
     }
@@ -664,12 +626,12 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         isResumed = false;
+        stopRearrangeWiggleAnimator();
         handler.removeCallbacks(hideUninstallScrimRunnable);
         if (uninstallScrim != null && uninstallScrim.getVisibility() == View.VISIBLE) {
             uninstallScrim.animate().cancel();
             uninstallScrim.setAlpha(1f);
         }
-        handler.removeCallbacks(statusTicker);
         unregisterBluetoothReceiver();
         unregisterTimeReceiver();
         unregisterNetworkCallback();
@@ -684,6 +646,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         isActivityDestroyed = true;
+        stopRearrangeWiggleAnimator();
         cancelRemoteKeyCapture();
         unregisterOtaReceiver();
         unregisterPackageReceiver();
@@ -825,21 +788,23 @@ public class MainActivity extends Activity {
                 }
                 return true;
             }
-        } else if (event.getAction() == KeyEvent.ACTION_DOWN && !appCards.isEmpty()) {
+        } else if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int code = event.getKeyCode();
             View cur = getCurrentFocus();
             if (cur == bluetoothButton || cur == wifiButton || cur == settingsButton) {
                 if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
-                    AppCardView target = appCards.get(0);
-                    if (lastFocusedDockPkg != null) {
-                        for (AppCardView c : appCards) {
-                            if (lastFocusedDockPkg.equals(c.packageName)) {
-                                target = c;
-                                break;
+                    if (!appCards.isEmpty()) {
+                        AppCardView target = appCards.get(0);
+                        if (lastFocusedDockPkg != null) {
+                            for (AppCardView c : appCards) {
+                                if (lastFocusedDockPkg.equals(c.packageName)) {
+                                    target = c;
+                                    break;
+                                }
                             }
                         }
+                        target.requestFocus();
                     }
-                    target.requestFocus();
                     return true;
                 }
                 if ((code == KeyEvent.KEYCODE_DPAD_LEFT && cur == bluetoothButton)
@@ -848,7 +813,8 @@ public class MainActivity extends Activity {
                     return true;
                 }
             }
-            if ((code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)
+            if (!appCards.isEmpty()
+                    && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)
                     && cur instanceof AppCardView) {
                 int idx = appCards.indexOf(cur);
                 if ((code == KeyEvent.KEYCODE_DPAD_LEFT && idx == 0)
@@ -951,6 +917,13 @@ public class MainActivity extends Activity {
                     @Override
                     public void onAvailable(Network network) {
                         updateWifiStatusAsync();
+                        if (!otaCheckSucceeded && !isActivityDestroyed) {
+                            handler.postDelayed(() -> {
+                                if (!otaCheckSucceeded && !isActivityDestroyed) {
+                                    triggerUpdateCheck(false);
+                                }
+                            }, 1200);
+                        }
                     }
 
                     @Override
@@ -960,7 +933,18 @@ public class MainActivity extends Activity {
 
                     @Override
                     public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
-                        updateWifiStatusAsync();
+                        if (caps == null) return;
+                        boolean isEth = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+                        boolean isConn = isEth || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+                        if (isConn != lastNetConnected || isEth != lastNetEthernet) {
+                            lastNetConnected = isConn;
+                            lastNetEthernet = isEth;
+                            handler.post(() -> {
+                                if (!isActivityDestroyed && wifiIcon != null) {
+                                    wifiIcon.setNetworkState(isConn, isEth);
+                                }
+                            });
+                        }
                     }
                 };
             }
@@ -980,7 +964,7 @@ public class MainActivity extends Activity {
         networkCallbackRegistered = false;
     }
 
-    // --- TOP-RIGHT TELEMETRY CAPSULE (CPU | RAM | STORAGE) ---
+    // --- TOP-RIGHT TELEMETRY CAPSULE (RAM | DISK — 100% event-driven) ---
     private LinearLayout buildTelemetryCapsule() {
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
@@ -994,12 +978,9 @@ public class MainActivity extends Activity {
         bg.setStroke(dp(1), 0x1EFFFFFF);
         pill.setBackground(bg);
 
-        cpuMetric = new MetricItem(this, str("metric_cpu"), dp(52));
-        ramMetric = new MetricItem(this, str("metric_ram"), dp(76));
-        storageMetric = new MetricItem(this, str("metric_disk"), dp(76));
+        ramMetric = new MetricItem(this, str("metric_ram"), dp(84));
+        storageMetric = new MetricItem(this, str("metric_disk"), dp(90));
 
-        pill.addView(cpuMetric.root);
-        pill.addView(buildDivider());
         pill.addView(ramMetric.root);
         pill.addView(buildDivider());
         pill.addView(storageMetric.root);
@@ -1063,7 +1044,6 @@ public class MainActivity extends Activity {
                     } catch (Exception ignored) {}
                 }
             } catch (Exception ignored) {}
-            System.gc();
             try {
                 Thread.sleep(350);
             } catch (InterruptedException ignored) {}
@@ -1104,16 +1084,17 @@ public class MainActivity extends Activity {
         bluetoothCountView = new TextView(this);
         bluetoothCountView.setText("0");
         bluetoothCountView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        bluetoothCountView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        bluetoothCountView.setTypeface(SANS_MEDIUM);
         bluetoothCountView.setTextColor(0xEBFFFFFF);
         bluetoothCountView.setSingleLine(true);
         btn.addView(bluetoothCountView);
 
-        final GradientDrawable normalBg = createPillButtonBg(false);
-        final GradientDrawable focusedBg = createPillButtonBg(true);
-        btn.setBackground(normalBg);
+        btNormalBg = createPillButtonBg(false);
+        btActiveBg = createActivePillButtonBg();
+        btFocusedBg = createPillButtonBg(true);
+        btn.setBackground(btNormalBg);
         btn.setOnFocusChangeListener((v, hasFocus) -> {
-            btn.setBackground(hasFocus ? focusedBg : normalBg);
+            applyBluetoothButtonBg(hasFocus);
             int tint = hasFocus ? Color.BLACK : 0xEBFFFFFF;
             bluetoothIcon.setTint(tint);
             bluetoothCountView.setTextColor(tint);
@@ -1123,13 +1104,47 @@ public class MainActivity extends Activity {
                 .scaleY(hasFocus ? 1.08f : 1f)
                 .setDuration(140)
                 .start();
-            if (hasFocus) {
+            if (hasFocus && activeDropdown == DROPDOWN_NONE && !appMenuVisible) {
                 updateSpotlightText("__bluetooth__", str("spot_bt_title"), str("spot_bt_sub"));
             }
         });
 
         btn.setOnClickListener(v -> toggleDropdown(DROPDOWN_BT));
         return btn;
+    }
+
+    private void applyBluetoothButtonBg(boolean focused) {
+        if (bluetoothButton == null) return;
+        if (focused) {
+            bluetoothButton.setBackground(btFocusedBg);
+        } else if (activeDropdown == DROPDOWN_BT) {
+            bluetoothButton.setBackground(btActiveBg);
+        } else {
+            bluetoothButton.setBackground(btNormalBg);
+        }
+    }
+
+    private GradientDrawable createActivePillButtonBg() {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(dp(19));
+        bg.setColor(0x28FFFFFF);
+        bg.setStroke(dp(1), 0x70FFFFFF);
+        return bg;
+    }
+
+    private GradientDrawable createActiveCircleButtonBg() {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(0x28FFFFFF);
+        bg.setStroke(dp(1), 0x70FFFFFF);
+        return bg;
+    }
+
+    private void updateTopBarActiveStates() {
+        applyBluetoothButtonBg(bluetoothButton != null && bluetoothButton.hasFocus());
+        applyWifiButtonBg(wifiButton != null && wifiButton.hasFocus());
+        applySettingsButtonBg(settingsButton != null && settingsButton.hasFocus());
     }
 
     private GradientDrawable createPillButtonBg(boolean focused) {
@@ -1188,11 +1203,12 @@ public class MainActivity extends Activity {
         iconLp.gravity = Gravity.CENTER;
         btn.addView(wifiIcon, iconLp);
 
-        final GradientDrawable normalBg = createCircleButtonBg(false);
-        final GradientDrawable focusedBg = createCircleButtonBg(true);
-        btn.setBackground(normalBg);
+        wifiNormalBg = createCircleButtonBg(false);
+        wifiActiveBg = createActiveCircleButtonBg();
+        wifiFocusedBg = createCircleButtonBg(true);
+        btn.setBackground(wifiNormalBg);
         btn.setOnFocusChangeListener((v, hasFocus) -> {
-            btn.setBackground(hasFocus ? focusedBg : normalBg);
+            applyWifiButtonBg(hasFocus);
             wifiIcon.setTint(hasFocus ? Color.BLACK : 0xEBFFFFFF);
             btn.animate().cancel();
             btn.animate()
@@ -1200,13 +1216,24 @@ public class MainActivity extends Activity {
                 .scaleY(hasFocus ? 1.08f : 1f)
                 .setDuration(140)
                 .start();
-            if (hasFocus) {
+            if (hasFocus && activeDropdown == DROPDOWN_NONE && !appMenuVisible) {
                 updateSpotlightText("__wifi__", str("spot_wifi_title"), str("spot_wifi_sub"));
             }
         });
 
         btn.setOnClickListener(v -> toggleDropdown(DROPDOWN_WIFI));
         return btn;
+    }
+
+    private void applyWifiButtonBg(boolean focused) {
+        if (wifiButton == null) return;
+        if (focused) {
+            wifiButton.setBackground(wifiFocusedBg);
+        } else if (activeDropdown == DROPDOWN_WIFI) {
+            wifiButton.setBackground(wifiActiveBg);
+        } else {
+            wifiButton.setBackground(wifiNormalBg);
+        }
     }
 
     private GradientDrawable createCircleButtonBg(boolean focused) {
@@ -1247,6 +1274,7 @@ public class MainActivity extends Activity {
         btn.addView(settingsIcon, iconLp);
 
         settingsNormalBg = createCircleButtonBg(false);
+        settingsActiveBg = createActiveCircleButtonBg();
         settingsAlertBg = new GradientDrawable();
         settingsAlertBg.setShape(GradientDrawable.OVAL);
         settingsAlertBg.setColor(0x224EA8FF);
@@ -1263,14 +1291,8 @@ public class MainActivity extends Activity {
                 .scaleY(hasFocus ? 1.08f : 1f)
                 .setDuration(140)
                 .start();
-            if (hasFocus) {
-                if (latestRelease != null && latestRelease.isNewer) {
-                    updateSpotlightText("__settings__", str("spot_settings_title"),
-                        fmt("spot_settings_update", latestRelease.tagName));
-                } else {
-                    updateSpotlightText("__settings__", str("spot_settings_title"),
-                        fmt("spot_settings_sub", installedVersionName));
-                }
+            if (hasFocus && activeDropdown == DROPDOWN_NONE && !appMenuVisible) {
+                updateSettingsSpotlight();
             }
         });
 
@@ -1278,15 +1300,109 @@ public class MainActivity extends Activity {
         return btn;
     }
 
+    private void updateSettingsSpotlight() {
+        if (latestRelease != null && latestRelease.isNewer) {
+            updateSpotlightText("__settings__", str("spot_settings_title"),
+                fmt("spot_settings_update", latestRelease.tagName));
+        } else {
+            updateSpotlightText("__settings__", str("spot_settings_title"),
+                fmt("spot_settings_sub", installedVersionName));
+        }
+    }
+
     private void applySettingsButtonBg(boolean focused) {
         if (settingsButton == null) return;
         if (focused) {
             settingsButton.setBackground(settingsFocusedBg);
+        } else if (activeDropdown == DROPDOWN_SETTINGS) {
+            settingsButton.setBackground(settingsActiveBg);
         } else if (latestRelease != null && latestRelease.isNewer) {
             settingsButton.setBackground(settingsAlertBg);
         } else {
             settingsButton.setBackground(settingsNormalBg);
         }
+    }
+
+    private void setBackgroundFocusBlocked(boolean blocked) {
+        if (mainContent != null) {
+            mainContent.setDescendantFocusability(
+                blocked ? ViewGroup.FOCUS_BLOCK_DESCENDANTS : ViewGroup.FOCUS_AFTER_DESCENDANTS
+            );
+        }
+    }
+
+    private void ensureDropdownScrim() {
+        if (dropdownScrim != null || rootContainer == null) return;
+        dropdownScrim = new View(this) {
+            @Override
+            public boolean hasOverlappingRendering() {
+                return false;
+            }
+        };
+        dropdownScrim.setLayoutParams(new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        dropdownScrim.setBackgroundColor(0x5C06070B);
+        dropdownScrim.setVisibility(View.GONE);
+        dropdownScrim.setAlpha(0f);
+        dropdownScrim.setClickable(true);
+        dropdownScrim.setFocusable(false);
+        dropdownScrim.setOnClickListener(v -> closeActiveDropdown(true));
+        // Always directly above mainContent and underneath all dropdown panels
+        rootContainer.addView(dropdownScrim, Math.min(2, rootContainer.getChildCount()));
+    }
+
+    private int dropdownInsertIndex() {
+        int idx = rootContainer.getChildCount();
+        if (uninstallScrim != null) idx--;
+        if (appMenuOverlay != null) idx--;
+        return Math.max(0, idx);
+    }
+
+    private void ensureBluetoothDropdown() {
+        if (btDropdown != null || rootContainer == null) return;
+        ensureDropdownScrim();
+        btDropdown = buildBluetoothDropdown();
+        rootContainer.addView(btDropdown, dropdownInsertIndex());
+    }
+
+    private void ensureWifiDropdown() {
+        if (wifiDropdown != null || rootContainer == null) return;
+        ensureDropdownScrim();
+        wifiDropdown = buildWifiDropdown();
+        rootContainer.addView(wifiDropdown, dropdownInsertIndex());
+    }
+
+    private void ensureSettingsDropdown() {
+        if (settingsDropdown != null || rootContainer == null) return;
+        ensureDropdownScrim();
+        settingsDropdown = buildSettingsDropdown();
+        rootContainer.addView(settingsDropdown, dropdownInsertIndex());
+    }
+
+    private void ensureAppMenuOverlay() {
+        if (appMenuOverlay != null || rootContainer == null) return;
+        appMenuOverlay = buildAppMenuOverlay();
+        int idx = rootContainer.getChildCount();
+        if (uninstallScrim != null) idx--;
+        rootContainer.addView(appMenuOverlay, Math.max(0, idx));
+    }
+
+    private void ensureUninstallScrim() {
+        if (uninstallScrim != null || rootContainer == null) return;
+        uninstallScrim = new View(this) {
+            @Override
+            public boolean hasOverlappingRendering() {
+                return false;
+            }
+        };
+        uninstallScrim.setLayoutParams(new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        uninstallScrim.setBackgroundColor(0xFF0A0B0F);
+        uninstallScrim.setVisibility(View.GONE);
+        uninstallScrim.setAlpha(0f);
+        rootContainer.addView(uninstallScrim);
     }
 
     private LinearLayout createDropdownPanelShell() {
@@ -1312,8 +1428,8 @@ public class MainActivity extends Activity {
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.RECTANGLE);
         bg.setCornerRadius(dp(18));
-        bg.setColor(0xF514161D);
-        bg.setStroke(dp(1), 0x2EFFFFFF);
+        bg.setColor(0xFF14161D);
+        bg.setStroke(dp(1), 0x30FFFFFF);
         panel.setBackground(bg);
         return panel;
     }
@@ -1386,6 +1502,11 @@ public class MainActivity extends Activity {
             @Override
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxListHeight, MeasureSpec.AT_MOST));
+            }
+
+            @Override
+            public int getSolidColor() {
+                return 0xFF14161D;
             }
         };
         btDevicesScroll.setFocusable(true);
@@ -1536,10 +1657,16 @@ public class MainActivity extends Activity {
                         } catch (Exception ignored) {}
                     }
 
-                    Method isConnectedMethod = null;
-                    Method getBatteryMethod = null;
-                    try { isConnectedMethod = BluetoothDevice.class.getMethod("isConnected"); } catch (Exception ignored) {}
-                    try { getBatteryMethod = BluetoothDevice.class.getMethod("getBatteryLevel"); } catch (Exception ignored) {}
+                    if (!btIsConnectedChecked) {
+                        btIsConnectedChecked = true;
+                        try { cachedBtIsConnectedMethod = BluetoothDevice.class.getMethod("isConnected"); } catch (Exception ignored) {}
+                    }
+                    if (!btGetBatteryChecked) {
+                        btGetBatteryChecked = true;
+                        try { cachedBtGetBatteryMethod = BluetoothDevice.class.getMethod("getBatteryLevel"); } catch (Exception ignored) {}
+                    }
+                    Method isConnectedMethod = cachedBtIsConnectedMethod;
+                    Method getBatteryMethod = cachedBtGetBatteryMethod;
 
                     Set<BluetoothDevice> bonded = adapter.getBondedDevices();
                     if (bonded != null) {
@@ -1867,6 +1994,11 @@ public class MainActivity extends Activity {
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxBodyHeight, MeasureSpec.AT_MOST));
             }
+
+            @Override
+            public int getSolidColor() {
+                return 0xFF14161D;
+            }
         };
         settingsScroll.setVerticalScrollBarEnabled(false);
         settingsScroll.setVerticalFadingEdgeEnabled(true);
@@ -1882,29 +2014,25 @@ public class MainActivity extends Activity {
             closeActiveDropdown(false);
             openAccessibilitySettings();
         });
+        final GradientDrawable warnNormalBg = new GradientDrawable();
+        warnNormalBg.setShape(GradientDrawable.RECTANGLE);
+        warnNormalBg.setCornerRadius(dp(10));
+        warnNormalBg.setColor(0x1AF2C14E);
+        warnNormalBg.setStroke(dp(1), 0x44F2C14E);
+        final GradientDrawable warnFocusedBg = new GradientDrawable();
+        warnFocusedBg.setShape(GradientDrawable.RECTANGLE);
+        warnFocusedBg.setCornerRadius(dp(10));
+        warnFocusedBg.setColor(0xFFF2C14E);
+
         serviceWarningRow.labelView.setTextColor(0xFFF2C14E);
         serviceWarningRow.valueView.setTextColor(0xFFF2C14E);
+        serviceWarningRow.root.setBackground(warnNormalBg);
         serviceWarningRow.root.setOnFocusChangeListener((v, hasFocus) -> {
-            GradientDrawable bg = new GradientDrawable();
-            bg.setShape(GradientDrawable.RECTANGLE);
-            bg.setCornerRadius(dp(10));
-            if (hasFocus) {
-                bg.setColor(0xFFF2C14E);
-            } else {
-                bg.setColor(0x1AF2C14E);
-                bg.setStroke(dp(1), 0x44F2C14E);
-            }
-            serviceWarningRow.root.setBackground(bg);
+            serviceWarningRow.root.setBackground(hasFocus ? warnFocusedBg : warnNormalBg);
             int txt = hasFocus ? Color.BLACK : 0xFFF2C14E;
             serviceWarningRow.labelView.setTextColor(txt);
             serviceWarningRow.valueView.setTextColor(txt);
         });
-        GradientDrawable warnInitBg = new GradientDrawable();
-        warnInitBg.setShape(GradientDrawable.RECTANGLE);
-        warnInitBg.setCornerRadius(dp(10));
-        warnInitBg.setColor(0x1AF2C14E);
-        warnInitBg.setStroke(dp(1), 0x44F2C14E);
-        serviceWarningRow.root.setBackground(warnInitBg);
         serviceWarningRow.root.setVisibility(View.GONE);
         LinearLayout.LayoutParams warnLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1912,7 +2040,7 @@ public class MainActivity extends Activity {
         warnLp.bottomMargin = dp(6);
         settingsMainPage.addView(serviceWarningRow.root, warnLp);
 
-        clockRow = new SettingRow(this, str("set_clock"), "", null);
+        clockRow = new SettingRow(this, str("set_clock"), "", () -> cycleClockMode(1));
         settingsMainPage.addView(clockRow.root, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
@@ -1969,6 +2097,11 @@ public class MainActivity extends Activity {
             @Override
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxNotesHeight, MeasureSpec.AT_MOST));
+            }
+
+            @Override
+            public int getSolidColor() {
+                return 0xFF14161D;
             }
         };
         updateNotesScroll.setFocusable(false);
@@ -2113,15 +2246,21 @@ public class MainActivity extends Activity {
         settingsMainPage.setVisibility(page == SETTINGS_PAGE_MAIN ? View.VISIBLE : View.GONE);
         settingsRemotePage.setVisibility(page == SETTINGS_PAGE_REMOTE ? View.VISIBLE : View.GONE);
         settingsHiddenPage.setVisibility(page == SETTINGS_PAGE_HIDDEN ? View.VISIBLE : View.GONE);
+        if (settingsVersionBadge != null) {
+            settingsVersionBadge.setVisibility(page == SETTINGS_PAGE_MAIN ? View.VISIBLE : View.GONE);
+        }
 
         if (page == SETTINGS_PAGE_REMOTE) {
             settingsTitleView.setText(str("set_remote"));
+            updateSpotlightText("__settings_remote__", str("set_remote"), str("spot_remote_sub"));
             rebuildRemoteShortcutsList(-1);
         } else if (page == SETTINGS_PAGE_HIDDEN) {
             settingsTitleView.setText(str("set_hidden"));
+            updateSpotlightText("__settings_hidden__", str("set_hidden"), str("spot_hidden_sub"));
             rebuildHiddenAppsList();
         } else {
             settingsTitleView.setText(str("set_title"));
+            updateSettingsSpotlight();
             refreshSettingsDropdownContent();
         }
         if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
@@ -2228,7 +2367,7 @@ public class MainActivity extends Activity {
                 this,
                 OnyxPrefs.friendlyKeyName(keyCode),
                 "‹ " + resolveAppLabel(pkg) + " ›",
-                null
+                () -> cycleMappedButtonApp(keyCode, 1)
             );
             row.root.setTag(Integer.valueOf(keyCode));
             row.root.setOnLongClickListener(v -> {
@@ -2249,6 +2388,19 @@ public class MainActivity extends Activity {
             }
             index++;
         }
+        TextView hint = new TextView(this);
+        hint.setText(str("set_remote_hint"));
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        hint.setTypeface(SANS_REGULAR);
+        hint.setTextColor(0x70FFFFFF);
+        hint.setGravity(Gravity.CENTER);
+        hint.setSingleLine(true);
+        hint.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        hintLp.topMargin = dp(8);
+        settingsRemoteList.addView(hint, hintLp);
         if (toFocus != null) {
             toFocus.requestFocus();
         }
@@ -2452,24 +2604,34 @@ public class MainActivity extends Activity {
             closeActiveDropdown(false);
         }
         activeDropdown = target;
+        setBackgroundFocusBlocked(true);
 
         final LinearLayout panel;
         final View focusTarget;
         if (target == DROPDOWN_BT) {
+            ensureBluetoothDropdown();
             refreshBluetoothDropdownAsync();
             if (btDevicesScroll != null) btDevicesScroll.scrollTo(0, 0);
+            updateSpotlightText("__bluetooth__", str("spot_bt_title"), str("spot_bt_sub"));
             panel = btDropdown;
             focusTarget = btActionBtn;
         } else if (target == DROPDOWN_WIFI) {
+            ensureWifiDropdown();
             refreshWifiDropdownAsync();
+            updateSpotlightText("__wifi__", str("spot_wifi_title"), str("spot_wifi_sub"));
             panel = wifiDropdown;
             focusTarget = wifiActionBtn;
         } else {
+            ensureSettingsDropdown();
             settingsPage = SETTINGS_PAGE_MAIN;
             settingsMainPage.setVisibility(View.VISIBLE);
             settingsRemotePage.setVisibility(View.GONE);
             settingsHiddenPage.setVisibility(View.GONE);
+            if (settingsVersionBadge != null) {
+                settingsVersionBadge.setVisibility(View.VISIBLE);
+            }
             settingsTitleView.setText(str("set_title"));
+            updateSettingsSpotlight();
             refreshSettingsDropdownContent();
             if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
             if (updateNotesScroll != null) updateNotesScroll.scrollTo(0, 0);
@@ -2477,6 +2639,18 @@ public class MainActivity extends Activity {
             focusTarget = (latestRelease != null && latestRelease.isNewer)
                 ? updateActionBtn
                 : (clockRow != null ? clockRow.root : updateActionBtn);
+        }
+
+        updateTopBarActiveStates();
+
+        if (dropdownScrim != null) {
+            dropdownScrim.animate().cancel();
+            dropdownScrim.setVisibility(View.VISIBLE);
+            dropdownScrim.animate()
+                .alpha(1f)
+                .setDuration(160)
+                .setInterpolator(TEXT_INTERPOLATOR)
+                .start();
         }
 
         panel.animate().cancel();
@@ -2521,6 +2695,23 @@ public class MainActivity extends Activity {
                 })
                 .start();
         }
+        if (dropdownScrim != null && activeDropdown == DROPDOWN_NONE) {
+            dropdownScrim.animate().cancel();
+            dropdownScrim.animate()
+                .alpha(0f)
+                .setDuration(130)
+                .setInterpolator(TEXT_INTERPOLATOR)
+                .withEndAction(() -> {
+                    if (activeDropdown == DROPDOWN_NONE && dropdownScrim != null) {
+                        dropdownScrim.setVisibility(View.GONE);
+                    }
+                })
+                .start();
+        }
+        if (!appMenuVisible) {
+            setBackgroundFocusBlocked(false);
+        }
+        updateTopBarActiveStates();
         if (restoreButtonFocus && ownerBtn != null) {
             ownerBtn.requestFocus();
         }
@@ -2599,8 +2790,9 @@ public class MainActivity extends Activity {
         OtaUpdater.checkForUpdate(installedVersionName, (info, error) -> {
             if (isActivityDestroyed) return;
             isCheckingUpdate = false;
-            lastUpdateCheckMs = System.currentTimeMillis();
             if (info != null) {
+                otaCheckSucceeded = true;
+                lastUpdateCheckMs = System.currentTimeMillis();
                 latestRelease = info;
                 if (settingsIcon != null) {
                     settingsIcon.setHasUpdate(info.isNewer);
@@ -2608,7 +2800,7 @@ public class MainActivity extends Activity {
                 applySettingsButtonBg(settingsButton != null && settingsButton.hasFocus());
             }
             refreshSettingsDropdownContent();
-            if (userInitiated && error != null) {
+            if (userInitiated && error != null && updateBodyView != null) {
                 updateBodyView.setText(error);
             }
         });
@@ -2653,10 +2845,14 @@ public class MainActivity extends Activity {
 
     private void onOtaDownloadFinished(String message) {
         isDownloadingUpdate = false;
-        updateProgressGroup.setVisibility(View.GONE);
-        updateActionBtn.setAlpha(1f);
+        if (updateProgressGroup != null) {
+            updateProgressGroup.setVisibility(View.GONE);
+        }
+        if (updateActionBtn != null) {
+            updateActionBtn.setAlpha(1f);
+        }
         refreshSettingsDropdownContent();
-        if (message != null && !message.isEmpty()) {
+        if (message != null && !message.isEmpty() && updateBodyView != null) {
             updateBodyView.setText(message);
         }
     }
@@ -2697,7 +2893,6 @@ public class MainActivity extends Activity {
         if (!t.equals(lastTimeStr)) {
             lastTimeStr = t;
             clockView.setText(t);
-            clockView.requestLayout();
         }
         if (clockAmPmView != null && !amPm.equals(lastAmPmStr)) {
             lastAmPmStr = amPm;
@@ -2707,7 +2902,6 @@ public class MainActivity extends Activity {
                 clockAmPmView.setText(amPm);
                 clockAmPmView.setVisibility(View.VISIBLE);
             }
-            clockView.requestLayout();
         }
         if (!d.equals(lastDateStr)) {
             lastDateStr = d;
@@ -2716,48 +2910,37 @@ public class MainActivity extends Activity {
     }
 
     private void updateSystemStatsAsync() {
-        updateSystemStatsAsync(true);
-    }
-
-    private void updateSystemStatsAsync(final boolean includeStorage) {
         if (isActivityDestroyed) return;
         bgExecutor.execute(() -> {
-            // 1. CPU
-            final int cpuPct = readCpuPercent();
-            final String cpuText = cpuPct >= 0 ? (cpuPct + "%") : "--";
-            final float cpuRatio = cpuPct >= 0 ? (cpuPct / 100f) : 0f;
-
-            // 2. RAM
+            // 1. RAM
             String ramText = "--";
             float ramRatio = 0f;
             try {
                 ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
                 if (am != null) {
-                    am.getMemoryInfo(mi);
-                    double totalGb = mi.totalMem / (1024.0 * 1024.0 * 1024.0);
-                    double usedGb = (mi.totalMem - mi.availMem) / (1024.0 * 1024.0 * 1024.0);
-                    ramRatio = mi.totalMem > 0 ? (float) ((mi.totalMem - mi.availMem) / (double) mi.totalMem) : 0f;
+                    am.getMemoryInfo(reusableMemInfo);
+                    double totalGb = reusableMemInfo.totalMem / (1024.0 * 1024.0 * 1024.0);
+                    double usedGb = (reusableMemInfo.totalMem - reusableMemInfo.availMem) / (1024.0 * 1024.0 * 1024.0);
+                    ramRatio = reusableMemInfo.totalMem > 0
+                        ? (float) ((reusableMemInfo.totalMem - reusableMemInfo.availMem) / (double) reusableMemInfo.totalMem)
+                        : 0f;
                     ramText = String.format(Locale.US, "%.1f/%.1fG", usedGb, totalGb);
                 }
             } catch (Exception ignored) {}
 
-            // 3. Storage (/data) — only refreshed on resume/package change/reset
-            String diskText = null;
+            // 2. Storage (/data)
+            String diskText = "--";
             float diskRatio = 0f;
-            if (includeStorage) {
-                diskText = "--";
-                try {
-                    StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
-                    long totalBytes = stat.getTotalBytes();
-                    long availBytes = stat.getAvailableBytes();
-                    long usedBytes = Math.max(0L, totalBytes - availBytes);
-                    double totalGb = totalBytes / (1024.0 * 1024.0 * 1024.0);
-                    double usedGb = usedBytes / (1024.0 * 1024.0 * 1024.0);
-                    diskRatio = totalBytes > 0 ? (float) (usedBytes / (double) totalBytes) : 0f;
-                    diskText = String.format(Locale.US, "%.1f/%.1fG", usedGb, totalGb);
-                } catch (Exception ignored) {}
-            }
+            try {
+                StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
+                long totalBytes = stat.getTotalBytes();
+                long availBytes = stat.getAvailableBytes();
+                long usedBytes = Math.max(0L, totalBytes - availBytes);
+                double totalGb = totalBytes / (1024.0 * 1024.0 * 1024.0);
+                double usedGb = usedBytes / (1024.0 * 1024.0 * 1024.0);
+                diskRatio = totalBytes > 0 ? (float) (usedBytes / (double) totalBytes) : 0f;
+                diskText = String.format(Locale.US, "%.1f/%.1fG", usedGb, totalGb);
+            } catch (Exception ignored) {}
 
             final String fRamText = ramText;
             final float fRamRatio = ramRatio;
@@ -2766,157 +2949,43 @@ public class MainActivity extends Activity {
 
             handler.post(() -> {
                 if (isActivityDestroyed) return;
-                cpuMetric.update(cpuText, cpuRatio);
                 ramMetric.update(fRamText, fRamRatio);
-                if (fDiskText != null) {
-                    storageMetric.update(fDiskText, fDiskRatio);
-                }
+                storageMetric.update(fDiskText, fDiskRatio);
             });
         });
-    }
-
-    private int readCpuPercent() {
-        // Primary: /proc/stat delta (if SELinux allows)
-        if (!procStatBlocked) {
-            try (BufferedReader br = new BufferedReader(new FileReader("/proc/stat"))) {
-                String line = br.readLine();
-                if (line != null && line.startsWith("cpu ")) {
-                    String[] parts = line.trim().split("\\s+");
-                    if (parts.length >= 5) {
-                        long user = Long.parseLong(parts[1]);
-                        long nice = Long.parseLong(parts[2]);
-                        long sys = Long.parseLong(parts[3]);
-                        long idle = Long.parseLong(parts[4]);
-                        long iowait = parts.length > 5 ? Long.parseLong(parts[5]) : 0;
-                        long irq = parts.length > 6 ? Long.parseLong(parts[6]) : 0;
-                        long softirq = parts.length > 7 ? Long.parseLong(parts[7]) : 0;
-                        long total = user + nice + sys + idle + iowait + irq + softirq;
-                        long idleAll = idle + iowait;
-                        int pct = -1;
-                        if (prevCpuTotal >= 0 && total > prevCpuTotal) {
-                            long dTotal = total - prevCpuTotal;
-                            long dIdle = idleAll - prevCpuIdle;
-                            pct = (int) Math.round(((dTotal - dIdle) * 100.0) / dTotal);
-                        }
-                        prevCpuTotal = total;
-                        prevCpuIdle = idleAll;
-                        if (pct >= 0) {
-                            return Math.max(0, Math.min(100, pct));
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                procStatBlocked = true;
-            }
-        }
-
-        // Secondary (Android 10-14 SELinux-safe): true kernel CPU utilization via cpuidle state*/time delta
-        int cores = Math.max(1, Runtime.getRuntime().availableProcessors());
-        if (!idleFilesScanned) {
-            idleFilesScanned = true;
-            List<File> files = new ArrayList<>();
-            int validCores = 0;
-            for (int c = 0; c < cores; c++) {
-                boolean foundState = false;
-                for (int s = 0; s < 8; s++) {
-                    File f = new File("/sys/devices/system/cpu/cpu" + c + "/cpuidle/state" + s + "/time");
-                    if (!f.canRead()) break;
-                    files.add(f);
-                    foundState = true;
-                }
-                if (foundState) validCores++;
-            }
-            if (!files.isEmpty()) {
-                cachedIdleFiles = files.toArray(new File[0]);
-                cachedIdleCores = validCores;
-            }
-        }
-        if (cachedIdleFiles != null && cachedIdleCores > 0) {
-            long idleUsSum = 0;
-            for (File f : cachedIdleFiles) {
-                long t = readLongFileFast(f);
-                if (t >= 0) idleUsSum += t;
-            }
-            long nowNs = System.nanoTime();
-            int pct = -1;
-            if (prevIdleUsSum >= 0 && prevIdleSampleNs > 0) {
-                long deltaWallUs = (nowNs - prevIdleSampleNs) / 1000L;
-                long deltaIdleUs = idleUsSum - prevIdleUsSum;
-                if (deltaWallUs > 50_000L && deltaIdleUs >= 0) {
-                    double totalCapUs = deltaWallUs * (double) cachedIdleCores;
-                    double busyRatio = 1.0 - (deltaIdleUs / totalCapUs);
-                    pct = (int) Math.round(Math.max(0.0, Math.min(1.0, busyRatio)) * 100.0);
-                }
-            }
-            prevIdleUsSum = idleUsSum;
-            prevIdleSampleNs = nowNs;
-            if (pct >= 0) {
-                return pct;
-            }
-            return -1;
-        }
-
-        // Last-resort fallback: cpufreq utilization
-        double sumRatio = 0.0;
-        int freqCores = 0;
-        for (int i = 0; i < cores; i++) {
-            long cur = readLongFileFast(new File("/sys/devices/system/cpu/cpu" + i + "/cpufreq/scaling_cur_freq"));
-            long max = readLongFileFast(new File("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq"));
-            if (cur > 0 && max > 0) {
-                sumRatio += Math.min(1.0, cur / (double) max);
-                freqCores++;
-            }
-        }
-        if (freqCores > 0) {
-            return (int) Math.round((sumRatio / freqCores) * 100.0);
-        }
-        return -1;
-    }
-
-    private long readLongFileFast(File f) {
-        try (FileInputStream fis = new FileInputStream(f)) {
-            int n = fis.read(sysfsBuf);
-            if (n <= 0) return -1L;
-            long val = 0L;
-            boolean hasDigit = false;
-            for (int i = 0; i < n; i++) {
-                int b = sysfsBuf[i];
-                if (b >= '0' && b <= '9') {
-                    val = val * 10L + (b - '0');
-                    hasDigit = true;
-                } else if (hasDigit) {
-                    break;
-                }
-            }
-            return hasDigit ? val : -1L;
-        } catch (Exception e) {
-            return -1L;
-        }
     }
 
     private void updateWifiStatusAsync() {
         if (isActivityDestroyed) return;
         bgExecutor.execute(() -> {
-            boolean wifiConnected = false;
+            boolean connected = false;
+            boolean isEthernet = false;
             try {
                 ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
                 if (cm != null) {
                     Network active = cm.getActiveNetwork();
                     if (active != null) {
                         NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-                        if (caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                                || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) {
-                            wifiConnected = true;
+                        if (caps != null) {
+                            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                                connected = true;
+                                isEthernet = true;
+                            } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                                connected = true;
+                            }
                         }
                     }
                 }
             } catch (Exception ignored) {
-                wifiConnected = true;
+                connected = true;
             }
-            final boolean fConnected = wifiConnected;
+            lastNetConnected = connected;
+            lastNetEthernet = isEthernet;
+            final boolean fConnected = connected;
+            final boolean fEthernet = isEthernet;
             handler.post(() -> {
                 if (!isActivityDestroyed && wifiIcon != null) {
-                    wifiIcon.setConnected(fConnected);
+                    wifiIcon.setNetworkState(fConnected, fEthernet);
                 }
             });
         });
@@ -3008,8 +3077,9 @@ public class MainActivity extends Activity {
     // --- APPS DOCK ---
     private void loadAppsAsync() {
         if (isActivityDestroyed) return;
+        appsDirty = false;
+        final int maxIconPx = dp(96);
         bgExecutor.execute(() -> {
-            appsDirty = false;
             PackageManager pm = getPackageManager();
             Map<String, ResolveInfo> found = new LinkedHashMap<>();
 
@@ -3104,19 +3174,9 @@ public class MainActivity extends Activity {
                 String subtitle = OnyxStrings.getAppSubtitle(currentLang, pkg);
                 Drawable icon = null;
                 if (!AppGlyphs.hasCustomGlyph(pkg)) {
-                    try {
-                        icon = ri.loadIcon(pm);
-                    } catch (Exception ignored) {}
+                    icon = loadCachedAppIcon(pm, ri, pkg, maxIconPx);
                 }
                 entries.add(new AppEntry(pkg, label, subtitle, icon));
-            }
-
-            if (demoCarouselMode) {
-                addDemoEntryIfMissing(entries, "com.netflix.ninja", "Netflix");
-                addDemoEntryIfMissing(entries, "tv.twitch.android.app", "Twitch");
-                addDemoEntryIfMissing(entries, "com.plexapp.android", "Plex");
-                addDemoEntryIfMissing(entries, "com.spotify.tv.android", "Spotify");
-                addDemoEntryIfMissing(entries, "com.stremio.one", "Stremio");
             }
 
             handler.post(() -> {
@@ -3130,11 +3190,33 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void addDemoEntryIfMissing(List<AppEntry> entries, String pkg, String label) {
-        for (AppEntry e : entries) {
-            if (pkg.equals(e.pkg)) return;
+    private Drawable loadCachedAppIcon(PackageManager pm, ResolveInfo ri, String pkg, int maxPx) {
+        synchronized (appIconCache) {
+            Drawable cached = appIconCache.get(pkg);
+            if (cached != null) return cached;
         }
-        entries.add(new AppEntry(pkg, label, OnyxStrings.getAppSubtitle(currentLang, pkg), null));
+        try {
+            Drawable raw = ri.loadIcon(pm);
+            if (raw == null) return null;
+            Drawable result = raw;
+            int iw = raw.getIntrinsicWidth();
+            int ih = raw.getIntrinsicHeight();
+            if (maxPx > 0 && (iw > maxPx || ih > maxPx || !(raw instanceof BitmapDrawable))) {
+                int w = iw > 0 && ih > 0 ? Math.min(maxPx, Math.max(1, (int) Math.round(maxPx * (iw / (double) Math.max(iw, ih))))) : maxPx;
+                int h = iw > 0 && ih > 0 ? Math.min(maxPx, Math.max(1, (int) Math.round(maxPx * (ih / (double) Math.max(iw, ih))))) : maxPx;
+                Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                Canvas c = new Canvas(bmp);
+                raw.setBounds(0, 0, w, h);
+                raw.draw(c);
+                result = new BitmapDrawable(getResources(), bmp);
+            }
+            synchronized (appIconCache) {
+                appIconCache.put(pkg, result);
+            }
+            return result;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private void populateDock(List<AppEntry> entries) {
@@ -3156,6 +3238,7 @@ public class MainActivity extends Activity {
             }
         }
 
+        stopRearrangeWiggleAnimator();
         dockHost.removeAllViews();
         appCards.clear();
         dockRowView = null;
@@ -3166,6 +3249,27 @@ public class MainActivity extends Activity {
         DisplayMetrics dm = getResources().getDisplayMetrics();
         int usableWidthPx = dm.widthPixels - (2 * dp(PAGE_PAD_H_DP));
         int count = entries.size();
+
+        if (count == 0) {
+            knownDockPackages.clear();
+            TextView empty = new TextView(this);
+            empty.setText(str("dock_all_hidden_sub"));
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+            empty.setTypeface(SANS_REGULAR);
+            empty.setTextColor(0x88FFFFFF);
+            empty.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            empty.setPadding(0, dp(36), 0, dp(36));
+            dockHost.addView(empty, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
+            if (activeDropdown == DROPDOWN_NONE && !appMenuVisible) {
+                updateSpotlightText("__dock_empty__", str("dock_all_hidden_title"), str("dock_all_hidden_sub"));
+                if (settingsButton != null) {
+                    settingsButton.requestFocus();
+                }
+            }
+            return;
+        }
 
         int cardW;
         int cardH;
@@ -3194,8 +3298,9 @@ public class MainActivity extends Activity {
         final HorizontalScrollView carouselScroll = scrollable ? new HorizontalScrollView(this) : null;
         if (carouselScroll != null) {
             carouselScroll.setHorizontalScrollBarEnabled(false);
-            carouselScroll.setHorizontalFadingEdgeEnabled(true);
-            carouselScroll.setFadingEdgeLength(dp(44));
+            // Full-bleed crisp horizontal scroll without saveLayer fading edges or dark edge overlays
+            carouselScroll.setHorizontalFadingEdgeEnabled(false);
+            carouselScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
             carouselScroll.setClipChildren(true);
             carouselScroll.setClipToPadding(true);
         }
@@ -3228,14 +3333,16 @@ public class MainActivity extends Activity {
                 card.setFocusedVisual(hasFocus);
                 if (hasFocus) {
                     lastFocusedDockPkg = pkg;
-                    if (isRearrangingApps) {
-                        if (grabbedCard != null) {
-                            updateSpotlightText("__rearrange_move__", grabbedCard.label, str("rearrange_move"));
+                    if (activeDropdown == DROPDOWN_NONE && !appMenuVisible) {
+                        if (isRearrangingApps) {
+                            if (grabbedCard != null) {
+                                updateSpotlightText("__rearrange_move__", grabbedCard.label, str("rearrange_move"));
+                            } else {
+                                updateSpotlightText("__rearrange_pick__", str("rearrange_title"), str("rearrange_pick"));
+                            }
                         } else {
-                            updateSpotlightText("__rearrange_pick__", str("rearrange_title"), str("rearrange_pick"));
+                            updateSpotlight(card);
                         }
-                    } else {
-                        updateSpotlight(card);
                     }
                     if (carouselScroll != null && carouselScroll.getWidth() > 0) {
                         int targetX = card.getLeft() - (carouselScroll.getWidth() - card.getWidth()) / 2;
@@ -3376,7 +3483,11 @@ public class MainActivity extends Activity {
     }
 
     private void updateSpotlight(AppCardView card) {
-        updateSpotlightText(card.packageName, card.label, card.subtitle);
+        String sub = card.subtitle;
+        if (OnyxPrefs.isProtectedPackage(this, card.packageName)) {
+            sub = sub + "  •  " + str("spot_protected_badge");
+        }
+        updateSpotlightText(card.packageName, card.label, sub);
     }
 
     private void updateSpotlightText(String key, String title, String subtitle) {
@@ -3441,7 +3552,7 @@ public class MainActivity extends Activity {
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.RECTANGLE);
         bg.setCornerRadius(dp(20));
-        bg.setColor(0xF514161D);
+        bg.setColor(0xFF14161D);
         bg.setStroke(dp(1), 0x30FFFFFF);
         appMenuPanel.setBackground(bg);
 
@@ -3484,47 +3595,56 @@ public class MainActivity extends Activity {
         if (activeDropdown != DROPDOWN_NONE) {
             closeActiveDropdown(false);
         }
+        ensureAppMenuOverlay();
         appMenuTargetPkg = pkg;
         appMenuVisible = true;
+        setBackgroundFocusBlocked(true);
         appMenuTitle.setText(label);
         appMenuSubtitle.setText(subtitle != null ? subtitle : str("app_default_sub"));
         appMenuItemsContainer.removeAllViews();
 
-        View firstBtn = addAppMenuItem(str("menu_open"), false, () -> {
+        View firstBtn = addAppMenuItem(str("menu_open"), false, false, () -> {
             closeAppMenu(false);
             launchPackage(pkg);
         });
 
         if (appCards.size() > 1) {
-            addAppMenuItem(str("menu_rearrange"), true, () -> {
+            addAppMenuItem(str("menu_rearrange"), true, false, () -> {
                 closeAppMenu(false);
                 enterRearrangeMode(pkg);
             });
         }
 
         if (!"com.android.tv.settings".equals(pkg)) {
-            addAppMenuItem(str("menu_force_stop"), true, () -> {
+            addAppMenuItem(str("menu_force_stop"), true, false, () -> {
                 closeAppMenu(true);
                 forceStopSingleApp(pkg, label);
             });
             boolean isProtected = OnyxPrefs.isProtectedPackage(this, pkg);
-            addAppMenuItem(str(isProtected ? "menu_unprotect" : "menu_protect"), true, () -> {
+            addAppMenuItem(str(isProtected ? "menu_unprotect" : "menu_protect"), true, false, () -> {
                 boolean nowProtected = OnyxPrefs.toggleProtectedPackage(MainActivity.this, pkg);
                 closeAppMenu(true);
+                for (AppCardView c : appCards) {
+                    if (pkg.equals(c.packageName)) {
+                        updateSpotlight(c);
+                        break;
+                    }
+                }
                 Toast.makeText(
                     MainActivity.this,
                     fmt(nowProtected ? "toast_protected" : "toast_unprotected", label),
                     Toast.LENGTH_SHORT
                 ).show();
             });
-            addAppMenuItem(str("menu_hide"), true, () -> {
+            addAppMenuItem(str("menu_hide"), true, false, () -> {
                 closeAppMenu(false);
                 hideAppFromDock(pkg, label);
             });
             if (isUninstallableApp(pkg)) {
-                addAppMenuItem(str("menu_uninstall"), true, () -> {
+                addAppMenuItem(str("menu_uninstall"), true, true, () -> {
                     closeAppMenu(false);
                     try {
+                        ensureUninstallScrim();
                         if (uninstallScrim != null) {
                             handler.removeCallbacks(hideUninstallScrimRunnable);
                             uninstallScrim.animate().cancel();
@@ -3548,7 +3668,7 @@ public class MainActivity extends Activity {
             }
         }
 
-        addAppMenuItem(str("menu_info"), true, () -> {
+        addAppMenuItem(str("menu_info"), true, false, () -> {
             closeAppMenu(false);
             pendingAppInfoPkg = pkg;
             Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
@@ -3579,7 +3699,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private TextView addAppMenuItem(String text, boolean topMargin, Runnable action) {
+    private TextView addAppMenuItem(String text, boolean topMargin, boolean destructive, Runnable action) {
         TextView btn = new TextView(this);
         btn.setText(text);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
@@ -3597,19 +3717,21 @@ public class MainActivity extends Activity {
         final GradientDrawable normalBg = new GradientDrawable();
         normalBg.setShape(GradientDrawable.RECTANGLE);
         normalBg.setCornerRadius(dp(11));
-        normalBg.setColor(0x0EFFFFFF);
-        normalBg.setStroke(dp(1), 0x18FFFFFF);
+        normalBg.setColor(destructive ? 0x16E85D68 : 0x0EFFFFFF);
+        normalBg.setStroke(dp(1), destructive ? 0x33F07178 : 0x18FFFFFF);
 
         final GradientDrawable focusedBg = new GradientDrawable();
         focusedBg.setShape(GradientDrawable.RECTANGLE);
         focusedBg.setCornerRadius(dp(11));
-        focusedBg.setColor(0xF2FFFFFF);
+        focusedBg.setColor(destructive ? 0xFFE85D68 : 0xF2FFFFFF);
 
+        final int normalText = destructive ? 0xFFF28B92 : 0xEBFFFFFF;
+        final int focusedText = destructive ? Color.WHITE : Color.BLACK;
         btn.setBackground(normalBg);
-        btn.setTextColor(0xEBFFFFFF);
+        btn.setTextColor(normalText);
         btn.setOnFocusChangeListener((v, hasFocus) -> {
             btn.setBackground(hasFocus ? focusedBg : normalBg);
-            btn.setTextColor(hasFocus ? Color.BLACK : 0xEBFFFFFF);
+            btn.setTextColor(hasFocus ? focusedText : normalText);
         });
         btn.setOnClickListener(v -> {
             if (action != null) action.run();
@@ -3623,24 +3745,29 @@ public class MainActivity extends Activity {
         appMenuVisible = false;
         final String targetPkg = appMenuTargetPkg;
 
-        appMenuOverlay.animate().cancel();
-        appMenuPanel.animate().cancel();
-        appMenuPanel.animate()
-            .scaleX(0.96f)
-            .scaleY(0.96f)
-            .setDuration(120)
-            .setInterpolator(TEXT_INTERPOLATOR)
-            .start();
-        appMenuOverlay.animate()
-            .alpha(0f)
-            .setDuration(120)
-            .setInterpolator(TEXT_INTERPOLATOR)
-            .withEndAction(() -> {
-                if (!appMenuVisible) {
-                    appMenuOverlay.setVisibility(View.GONE);
-                }
-            })
-            .start();
+        if (appMenuOverlay != null && appMenuPanel != null) {
+            appMenuOverlay.animate().cancel();
+            appMenuPanel.animate().cancel();
+            appMenuPanel.animate()
+                .scaleX(0.96f)
+                .scaleY(0.96f)
+                .setDuration(120)
+                .setInterpolator(TEXT_INTERPOLATOR)
+                .start();
+            appMenuOverlay.animate()
+                .alpha(0f)
+                .setDuration(120)
+                .setInterpolator(TEXT_INTERPOLATOR)
+                .withEndAction(() -> {
+                    if (!appMenuVisible && appMenuOverlay != null) {
+                        appMenuOverlay.setVisibility(View.GONE);
+                    }
+                })
+                .start();
+        }
+        if (activeDropdown == DROPDOWN_NONE) {
+            setBackgroundFocusBlocked(false);
+        }
 
         if (restoreCardFocus && targetPkg != null) {
             for (AppCardView c : appCards) {
@@ -3652,13 +3779,46 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void startRearrangeWiggleAnimator() {
+        stopRearrangeWiggleAnimator();
+        for (AppCardView card : appCards) {
+            card.setWiggleLayerEnabled(card != grabbedCard);
+        }
+        rearrangeWiggleAnim = ValueAnimator.ofFloat(0f, (float) (Math.PI * 2.0));
+        rearrangeWiggleAnim.setDuration(520);
+        rearrangeWiggleAnim.setRepeatCount(ValueAnimator.INFINITE);
+        rearrangeWiggleAnim.setInterpolator(new LinearInterpolator());
+        rearrangeWiggleAnim.addUpdateListener(anim -> {
+            float phase = (Float) anim.getAnimatedValue();
+            int scrollX = dockScrollView != null ? dockScrollView.getScrollX() : 0;
+            int viewW = dockScrollView != null ? dockScrollView.getWidth() : 0;
+            for (int i = 0; i < appCards.size(); i++) {
+                AppCardView card = appCards.get(i);
+                if (card == grabbedCard) continue;
+                if (dockScrollView != null && viewW > 0) {
+                    if (card.getRight() < scrollX || card.getLeft() > scrollX + viewW) {
+                        continue;
+                    }
+                }
+                float deg = (float) Math.sin(phase + (i % 5) * 1.15f) * 1.25f;
+                card.setWiggleRotation(deg);
+            }
+        });
+        rearrangeWiggleAnim.start();
+    }
+
+    private void stopRearrangeWiggleAnimator() {
+        if (rearrangeWiggleAnim != null) {
+            rearrangeWiggleAnim.cancel();
+            rearrangeWiggleAnim = null;
+        }
+    }
+
     private void enterRearrangeMode(String initialPkg) {
         if (appCards.size() < 2) return;
         isRearrangingApps = true;
         grabbedCard = null;
-        for (int i = 0; i < appCards.size(); i++) {
-            appCards.get(i).setWiggling(true, (i % 5) * 95L);
-        }
+        startRearrangeWiggleAnimator();
         updateSpotlightText("__rearrange_pick__", str("rearrange_title"), str("rearrange_pick"));
 
         AppCardView target = appCards.get(0);
@@ -3676,7 +3836,6 @@ public class MainActivity extends Activity {
     private void grabCardForRearrange(AppCardView card) {
         if (card == null) return;
         grabbedCard = card;
-        card.setWiggling(false, 0L);
         card.setGrabbedVisual(true);
         updateSpotlightText("__rearrange_move__", card.label, str("rearrange_move"));
     }
@@ -3686,17 +3845,18 @@ public class MainActivity extends Activity {
         AppCardView dropped = grabbedCard;
         grabbedCard = null;
         dropped.setGrabbedVisual(false);
-        dropped.setWiggling(true, 40L);
+        dropped.setWiggleLayerEnabled(true);
         updateSpotlightText("__rearrange_pick__", str("rearrange_title"), str("rearrange_pick"));
     }
 
     private void exitRearrangeMode() {
+        stopRearrangeWiggleAnimator();
         if (grabbedCard != null) {
             grabbedCard.setGrabbedVisual(false);
             grabbedCard = null;
         }
         for (AppCardView c : appCards) {
-            c.setWiggling(false, 0L);
+            c.resetWiggleSmoothly();
         }
         isRearrangingApps = false;
         View cur = getCurrentFocus();
@@ -3714,6 +3874,9 @@ public class MainActivity extends Activity {
         int target = idx + delta;
         if (idx < 0 || target < 0 || target >= appCards.size()) return;
 
+        AppCardView displaced = appCards.get(target);
+        float stepPx = displaced.getWidth() + dockGapPx;
+
         Collections.swap(appCards, idx, target);
 
         dockRowView.removeView(grabbedCard);
@@ -3728,6 +3891,17 @@ public class MainActivity extends Activity {
                 lp.leftMargin = desiredMargin;
                 child.setLayoutParams(lp);
             }
+        }
+
+        // Smooth FLIP glide on the displaced neighbor card
+        if (stepPx > 0) {
+            displaced.animate().cancel();
+            displaced.setTranslationX(delta > 0 ? stepPx : -stepPx);
+            displaced.animate()
+                .translationX(0f)
+                .setDuration(150)
+                .setInterpolator(TEXT_INTERPOLATOR)
+                .start();
         }
 
         grabbedCard.requestFocus();
@@ -3792,7 +3966,8 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Compact telemetry block: muted uppercase label + crisp value + thin micro usage bar.
+     * Compact telemetry block: fixed width + tabular numerals so live updates
+     * never jitter horizontally or trigger top-bar relayouts.
      */
     private class MetricItem {
         final LinearLayout root;
@@ -3801,10 +3976,13 @@ public class MainActivity extends Activity {
         final TopBarIcons.MiniBarView barView;
         private String lastText = "--";
 
-        MetricItem(Context ctx, String label, int barWidthPx) {
+        MetricItem(Context ctx, String label, int blockWidthPx) {
             root = new LinearLayout(ctx);
             root.setOrientation(LinearLayout.VERTICAL);
             root.setGravity(Gravity.CENTER_VERTICAL);
+            root.setLayoutParams(new LinearLayout.LayoutParams(
+                blockWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
 
             LinearLayout row = new LinearLayout(ctx);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -3813,36 +3991,38 @@ public class MainActivity extends Activity {
             labelView = new TextView(ctx);
             labelView.setText(label);
             labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
-            labelView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            labelView.setTypeface(SANS_MEDIUM);
             labelView.setTextColor(0x78FFFFFF);
             labelView.setLetterSpacing(0.06f);
             labelView.setSingleLine(true);
             LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             );
-            lblLp.rightMargin = dp(5);
+            lblLp.rightMargin = dp(4);
             row.addView(labelView, lblLp);
 
             valueView = new TextView(ctx);
             valueView.setText("--");
             valueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-            valueView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            valueView.setTypeface(SANS_MEDIUM);
+            valueView.setFontFeatureSettings("tnum");
             valueView.setTextColor(0xEBFFFFFF);
+            valueView.setGravity(Gravity.END);
             valueView.setSingleLine(true);
-            row.addView(valueView);
+            row.addView(valueView, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ));
 
-            root.addView(row);
+            root.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
 
             barView = new TopBarIcons.MiniBarView(ctx);
             LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
-                barWidthPx, dp(3)
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(3)
             );
             barLp.topMargin = dp(3.5f);
             root.addView(barView, barLp);
-        }
-
-        void setLabel(String label) {
-            labelView.setText(label);
         }
 
         void update(String text, float ratio) {

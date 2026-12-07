@@ -1,6 +1,7 @@
 package com.tvos.launcher;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
@@ -8,15 +9,25 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Built-in crisp vector glyphs for popular Android TV / Google TV apps.
- * Keeps tiles razor-sharp and borderless on smoked glass without external assets.
+ * Rasterized once at 1.1x into cached Bitmaps so Mali-G31 never re-tessellates
+ * Bezier paths, gradients, or stencil-and-cover passes during animations.
  */
 public final class AppGlyphs {
+
+    private static final Typeface SANS_BOLD = Typeface.create("sans-serif", Typeface.BOLD);
+    private static final Map<String, Bitmap> BITMAP_CACHE = new HashMap<>();
+    private static int cachedIconSize = -1;
 
     private AppGlyphs() {}
 
@@ -138,10 +149,35 @@ public final class AppGlyphs {
                 return null;
         }
 
+        if (w <= 0 || h <= 0) return null;
+
+        // Cache rasterized glyph bitmap at 1.1x so scaled-up focus/grab states stay razor-sharp
+        if (cachedIconSize != iconSize) {
+            BITMAP_CACHE.clear();
+            cachedIconSize = iconSize;
+        }
+        Bitmap bmp = BITMAP_CACHE.get(pkg);
+        if (bmp == null || bmp.isRecycled()) {
+            int bw = Math.max(1, Math.round(w * 1.10f));
+            int bh = Math.max(1, Math.round(h * 1.10f));
+            v.measure(
+                View.MeasureSpec.makeMeasureSpec(bw, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(bh, View.MeasureSpec.EXACTLY)
+            );
+            v.layout(0, 0, bw, bh);
+            bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bmp);
+            v.draw(c);
+            BITMAP_CACHE.put(pkg, bmp);
+        }
+
+        ImageView iv = new ImageView(ctx);
+        iv.setImageBitmap(bmp);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
         lp.gravity = Gravity.CENTER;
-        v.setLayoutParams(lp);
-        return v;
+        iv.setLayoutParams(lp);
+        return iv;
     }
 
     private static class JellyfinGlyphView extends View {
@@ -743,7 +779,7 @@ public final class AppGlyphs {
 
         MaxGlyphView(Context context) {
             super(context);
-            textPaint.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD));
+            textPaint.setTypeface(SANS_BOLD);
             textPaint.setTextAlign(Paint.Align.CENTER);
             dotPaint.setColor(0xFF4EA8FF);
         }

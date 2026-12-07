@@ -22,6 +22,8 @@ public class AmbientBackdropView extends View {
 
     public AmbientBackdropView(Context context) {
         super(context);
+        bitmapPaint.setAntiAlias(false);
+        bitmapPaint.setDither(false);
         bitmapPaint.setXfermode(null);
     }
 
@@ -32,10 +34,10 @@ public class AmbientBackdropView extends View {
 
         dstRect.set(0, 0, w, h);
 
-        // Smooth ambient gradients have zero sharp edges; 1/4 resolution (480x270 = ~500 KB)
-        // fits inside the Mali-G31 GPU L2 cache and bilinear upscaling keeps gradients silky smooth.
-        int bw = Math.max(1, w / 4);
-        int bh = Math.max(1, h / 4);
+        // Smooth ambient gradients have zero sharp edges; 1/6 resolution (320x180 = ~230 KB)
+        // stays hot in Mali-G31 L1/L2 texture cache while bilinear upscaling stays banding-free.
+        int bw = Math.max(1, w / 6);
+        int bh = Math.max(1, h / 6);
 
         if (cachedBackdrop != null) {
             if (cachedBackdrop.getWidth() == bw && cachedBackdrop.getHeight() == bh) {

@@ -39,6 +39,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
@@ -74,6 +75,8 @@ public class RemoteButtonService extends AccessibilityService {
 
     private static final String TAG = "OnyxTV_Key";
     private static final String PKG_TV_SETTINGS = "com.android.tv.settings";
+    private static final Typeface SANS_LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL);
+    private static final Typeface SANS_REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
 
     private static final int STATE_IDLE = 0;
     private static final int STATE_PREPARING = 1;
@@ -100,8 +103,9 @@ public class RemoteButtonService extends AccessibilityService {
     private volatile String singleAppLabel = null;
     private long availMemBefore = 0L;
     private volatile long lastActionTimeMs = 0L;
-    private String[] cachedForceStopLabels = null;
-    private String[] cachedOkLabels = null;
+    private volatile String cachedLabelsLocale = null;
+    private volatile String[] cachedForceStopLabels = null;
+    private volatile String[] cachedOkLabels = null;
 
     // Pure Onyx fullscreen overlay shown while Force Stop runs underneath
     private WindowManager windowManager;
@@ -245,7 +249,6 @@ public class RemoteButtonService extends AccessibilityService {
             stoppedCount = 0;
             lastActionTimeMs = 0L;
             forceStopQueue.clear();
-            ensureLocalizedLabels();
 
             String lang = OnyxPrefs.getLanguage(this);
             showOverlay(
@@ -253,6 +256,7 @@ public class RemoteButtonService extends AccessibilityService {
                 OnyxStrings.fmt(lang, "ov_stopping", label),
                 () -> {
                     bgExecutor.execute(() -> {
+                        ensureLocalizedLabels();
                         ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
                         long availBefore = 0L;
                         if (am != null) {
@@ -287,7 +291,6 @@ public class RemoteButtonService extends AccessibilityService {
             stoppedCount = 0;
             lastActionTimeMs = 0L;
             forceStopQueue.clear();
-            ensureLocalizedLabels();
 
             String lang = OnyxPrefs.getLanguage(this);
             showOverlay(
@@ -295,6 +298,7 @@ public class RemoteButtonService extends AccessibilityService {
                 OnyxStrings.get(lang, "ov_clearing"),
                 () -> {
                 bgExecutor.execute(() -> {
+                    ensureLocalizedLabels();
                     ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
                     long availBefore = 0L;
                     if (am != null) {
@@ -530,7 +534,7 @@ public class RemoteButtonService extends AccessibilityService {
         TextView title = new TextView(this);
         title.setText(titleText);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f);
-        title.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        title.setTypeface(SANS_LIGHT);
         title.setTextColor(0xF5FFFFFF);
         title.setLetterSpacing(-0.01f);
         title.setGravity(Gravity.CENTER);
@@ -539,7 +543,7 @@ public class RemoteButtonService extends AccessibilityService {
         overlayStatusView = new TextView(this);
         overlayStatusView.setText(initialStatus);
         overlayStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        overlayStatusView.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        overlayStatusView.setTypeface(SANS_REGULAR);
         overlayStatusView.setTextColor(0x8AFFFFFF);
         overlayStatusView.setLetterSpacing(0.02f);
         overlayStatusView.setGravity(Gravity.CENTER);
@@ -734,6 +738,12 @@ public class RemoteButtonService extends AccessibilityService {
     }
 
     private void ensureLocalizedLabels() {
+        String locTag = Locale.getDefault().toLanguageTag();
+        if (locTag.equals(cachedLabelsLocale)
+                && cachedForceStopLabels != null
+                && cachedOkLabels != null) {
+            return;
+        }
         List<String> fs = new ArrayList<>();
         try {
             android.content.res.Resources res = getPackageManager().getResourcesForApplication(PKG_TV_SETTINGS);
@@ -755,6 +765,7 @@ public class RemoteButtonService extends AccessibilityService {
             if (!ok.contains(s)) ok.add(s);
         }
         cachedOkLabels = ok.toArray(new String[0]);
+        cachedLabelsLocale = locTag;
     }
 
     private String[] getForceStopLabels() {
@@ -853,8 +864,7 @@ public class RemoteButtonService extends AccessibilityService {
 
         // Chromecast Voice Remote (G9N9N): Assistant/Voice button -> user mapping or default Performance Reset
         if (code == KeyEvent.KEYCODE_ASSIST
-                || code == KeyEvent.KEYCODE_VOICE_ASSIST
-                || code == KeyEvent.KEYCODE_SEARCH) {
+                || code == KeyEvent.KEYCODE_VOICE_ASSIST) {
             if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 Log.i(TAG, "Assistant button pressed (keyCode=" + code + ")");
                 handleAssistTrigger(this);

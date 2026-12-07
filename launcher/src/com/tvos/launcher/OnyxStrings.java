@@ -6,7 +6,7 @@ import java.util.Map;
 
 /**
  * Compact zero-dependency localization table for OnyxTV.
- * Applies across the home screen, dropdowns, app menu, Force Stop overlay, and toasts.
+ * Lazily builds only the active locale (+ English fallback) to keep startup fast and heap tiny.
  */
 public final class OnyxStrings {
 
@@ -16,10 +16,6 @@ public final class OnyxStrings {
     public static final String LANG_ES = "es";
     public static final String LANG_FR = "fr";
     public static final String LANG_IT = "it";
-
-    public static final String[] SUPPORTED_LANGS = {
-        LANG_EN, LANG_RO, LANG_DE, LANG_ES, LANG_FR, LANG_IT
-    };
 
     public static final String[] FORCE_STOP_LABELS = {
         "Force stop",
@@ -46,16 +42,115 @@ public final class OnyxStrings {
         "Ja"
     };
 
-    private static final Map<String, Map<String, String>> TABLES = new HashMap<>();
+    private static final Map<String, Map<String, String>> TABLES = new HashMap<>(2);
 
-    static {
-        Map<String, String> en = new HashMap<>();
-        en.put("lang_name", "English");
-        en.put("metric_cpu", "CPU");
+    private OnyxStrings() {}
+
+    public static boolean isSupported(String lang) {
+        if (lang == null) return false;
+        switch (lang) {
+            case LANG_EN:
+            case LANG_RO:
+            case LANG_DE:
+            case LANG_ES:
+            case LANG_FR:
+            case LANG_IT:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    public static Locale getLocale(String lang) {
+        if (lang == null) return Locale.ENGLISH;
+        switch (lang) {
+            case LANG_RO: return new Locale("ro", "RO");
+            case LANG_DE: return Locale.GERMAN;
+            case LANG_ES: return Locale.forLanguageTag("es");
+            case LANG_FR: return Locale.FRENCH;
+            case LANG_IT: return Locale.ITALIAN;
+            default: return Locale.ENGLISH;
+        }
+    }
+
+    private static synchronized Map<String, String> getTable(String lang) {
+        if (lang == null) return null;
+        Map<String, String> existing = TABLES.get(lang);
+        if (existing != null) return existing;
+
+        Map<String, String> built;
+        switch (lang) {
+            case LANG_EN: built = buildEn(); break;
+            case LANG_RO: built = buildRo(); break;
+            case LANG_DE: built = buildDe(); break;
+            case LANG_ES: built = buildEs(); break;
+            case LANG_FR: built = buildFr(); break;
+            case LANG_IT: built = buildIt(); break;
+            default: return null;
+        }
+        TABLES.put(lang, built);
+        return built;
+    }
+
+    public static String get(String lang, String key) {
+        Map<String, String> table = getTable(lang);
+        if (table != null) {
+            String v = table.get(key);
+            if (v != null) return v;
+        }
+        if (!LANG_EN.equals(lang)) {
+            Map<String, String> fallback = getTable(LANG_EN);
+            if (fallback != null) {
+                String v = fallback.get(key);
+                if (v != null) return v;
+            }
+        }
+        return key;
+    }
+
+    public static String fmt(String lang, String key, Object... args) {
+        try {
+            return String.format(getLocale(lang), get(lang, key), args);
+        } catch (Exception e) {
+            return get(lang, key);
+        }
+    }
+
+    public static String getAppSubtitle(String lang, String pkg) {
+        if (pkg == null) return get(lang, "app_default_sub");
+        switch (pkg) {
+            case "org.jellyfin.androidtv": return get(lang, "sub_jellyfin");
+            case "com.google.android.youtube.tv": return get(lang, "sub_youtube");
+            case "com.liskovsoft.smarttubetv.beta":
+            case "com.teamsmart.videomanager.tv": return get(lang, "sub_smarttube");
+            case "com.netflix.ninja": return get(lang, "sub_netflix");
+            case "tv.twitch.android.app": return get(lang, "sub_twitch");
+            case "com.plexapp.android": return get(lang, "sub_plex");
+            case "com.spotify.tv.android": return get(lang, "sub_spotify");
+            case "com.stremio.one": return get(lang, "sub_stremio");
+            case "org.xbmc.kodi": return get(lang, "sub_kodi");
+            case "com.disney.disneyplus": return get(lang, "sub_disney");
+            case "com.amazon.amazonvideo.livingroom": return get(lang, "sub_prime");
+            case "org.videolan.vlc": return get(lang, "sub_vlc");
+            case "com.apple.atve.androidtv.appletv": return get(lang, "sub_appletv");
+            case "com.wbd.stream":
+            case "com.hbo.hbonow": return get(lang, "sub_max");
+            case "tv.emby.embyatv": return get(lang, "sub_emby");
+            case "com.limelight":
+            case "com.limelight.noir": return get(lang, "sub_moonlight");
+            case "ar.tvplayer.tv": return get(lang, "sub_tivimate");
+            case "com.crunchyroll.crunchyroid": return get(lang, "sub_crunchyroll");
+            case "com.android.vending": return get(lang, "sub_playstore");
+            case "com.android.tv.settings": return get(lang, "sub_settings");
+            default: return get(lang, "app_default_sub");
+        }
+    }
+
+    private static Map<String, String> buildEn() {
+        Map<String, String> en = new HashMap<>(150);
         en.put("metric_ram", "RAM");
         en.put("metric_disk", "DISK");
         en.put("spot_boost_title", "Refresh Performance");
-        en.put("spot_boost_sub", "Force stop apps & clear background memory");
         en.put("spot_bt_title", "Remotes & Accessories");
         en.put("spot_bt_sub", "Pair & manage Bluetooth devices");
         en.put("spot_wifi_title", "Network & Internet");
@@ -63,6 +158,11 @@ public final class OnyxStrings {
         en.put("spot_settings_title", "OnyxTV Settings");
         en.put("spot_settings_sub", "OnyxTV v%s • Clock, remote & updates");
         en.put("spot_settings_update", "OnyxTV %s is ready to install");
+        en.put("spot_remote_sub", "Customize hardware remote buttons");
+        en.put("spot_hidden_sub", "Restore apps hidden from your dock");
+        en.put("spot_protected_badge", "Protected");
+        en.put("dock_all_hidden_title", "All Apps Hidden");
+        en.put("dock_all_hidden_sub", "Open OnyxTV Settings to restore hidden apps");
         en.put("bt_title", "Bluetooth");
         en.put("bt_checking", "Checking devices…");
         en.put("bt_off", "Bluetooth is off");
@@ -92,9 +192,6 @@ public final class OnyxStrings {
         en.put("set_clock", "Clock Format");
         en.put("set_clock_24", "24-hour");
         en.put("set_clock_12", "12-hour");
-        en.put("set_lang", "Language");
-        en.put("set_btn_yt", "YouTube Button");
-        en.put("set_btn_nf", "Netflix Button");
         en.put("set_hidden", "Hidden Apps");
         en.put("set_hidden_none", "None");
         en.put("set_hidden_count", "%d hidden ›");
@@ -106,7 +203,7 @@ public final class OnyxStrings {
         en.put("set_remote_count", "%d mapped ›");
         en.put("set_remote_add", "+ Remap a Remote Button");
         en.put("set_remote_press", "Press any remote button… (Back to cancel)");
-        en.put("set_remote_remove", "Remove");
+        en.put("set_remote_hint", "◀ ▶ or OK to change  •  Hold OK to remove");
         en.put("set_remote_empty", "No remapped buttons yet.");
         en.put("set_service_off", "Remote Service Off");
         en.put("set_service_fix", "Enable ›");
@@ -179,15 +276,14 @@ public final class OnyxStrings {
         en.put("ov_done_many", "Force stopped %d apps");
         en.put("ov_done_all", "All apps stopped • Performance refreshed");
         en.put("ov_single_done", "Force stopped %s");
-        TABLES.put(LANG_EN, en);
+        return en;
+    }
 
-        Map<String, String> ro = new HashMap<>();
-        ro.put("lang_name", "Română");
-        ro.put("metric_cpu", "CPU");
+    private static Map<String, String> buildRo() {
+        Map<String, String> ro = new HashMap<>(150);
         ro.put("metric_ram", "RAM");
         ro.put("metric_disk", "DISC");
         ro.put("spot_boost_title", "Curățare Performanță");
-        ro.put("spot_boost_sub", "Oprește aplicațiile și eliberează memoria");
         ro.put("spot_bt_title", "Telecomenzi și Accesorii");
         ro.put("spot_bt_sub", "Asociază și gestionează dispozitive Bluetooth");
         ro.put("spot_wifi_title", "Rețea și Internet");
@@ -195,6 +291,11 @@ public final class OnyxStrings {
         ro.put("spot_settings_title", "Setări OnyxTV");
         ro.put("spot_settings_sub", "OnyxTV v%s • Ceas, telecomandă și actualizări");
         ro.put("spot_settings_update", "OnyxTV %s este gata de instalare");
+        ro.put("spot_remote_sub", "Personalizează butoanele telecomenzii");
+        ro.put("spot_hidden_sub", "Restaurează aplicațiile ascunse");
+        ro.put("spot_protected_badge", "Protejată");
+        ro.put("dock_all_hidden_title", "Toate aplicațiile sunt ascunse");
+        ro.put("dock_all_hidden_sub", "Deschide Setări OnyxTV pentru a le restaura");
         ro.put("bt_title", "Bluetooth");
         ro.put("bt_checking", "Se verifică dispozitivele…");
         ro.put("bt_off", "Bluetooth este oprit");
@@ -224,9 +325,6 @@ public final class OnyxStrings {
         ro.put("set_clock", "Format Ceas");
         ro.put("set_clock_24", "24 ore");
         ro.put("set_clock_12", "12 ore");
-        ro.put("set_lang", "Limbă");
-        ro.put("set_btn_yt", "Buton YouTube");
-        ro.put("set_btn_nf", "Buton Netflix");
         ro.put("set_hidden", "Aplicații Ascunse");
         ro.put("set_hidden_none", "Niciuna");
         ro.put("set_hidden_count", "%d ascunse ›");
@@ -238,7 +336,7 @@ public final class OnyxStrings {
         ro.put("set_remote_count", "%d mapate ›");
         ro.put("set_remote_add", "+ Mapează un Buton");
         ro.put("set_remote_press", "Apasă orice buton de pe telecomandă… (Înapoi pt. anulare)");
-        ro.put("set_remote_remove", "Șterge");
+        ro.put("set_remote_hint", "◀ ▶ sau OK pt. schimbare  •  Ține OK pt. ștergere");
         ro.put("set_remote_empty", "Niciun buton mapat.");
         ro.put("set_service_off", "Serviciu Telecomandă Oprit");
         ro.put("set_service_fix", "Activează ›");
@@ -311,15 +409,14 @@ public final class OnyxStrings {
         ro.put("ov_done_many", "%d aplicații oprite");
         ro.put("ov_done_all", "Toate aplicațiile oprite • Performanță curățată");
         ro.put("ov_single_done", "%s a fost oprită");
-        TABLES.put(LANG_RO, ro);
+        return ro;
+    }
 
-        Map<String, String> de = new HashMap<>();
-        de.put("lang_name", "Deutsch");
-        de.put("metric_cpu", "CPU");
+    private static Map<String, String> buildDe() {
+        Map<String, String> de = new HashMap<>(150);
         de.put("metric_ram", "RAM");
         de.put("metric_disk", "DISK");
         de.put("spot_boost_title", "Leistung auffrischen");
-        de.put("spot_boost_sub", "Apps beenden & Hintergrundspeicher leeren");
         de.put("spot_bt_title", "Fernbedienungen & Zubehör");
         de.put("spot_bt_sub", "Bluetooth-Geräte koppeln & verwalten");
         de.put("spot_wifi_title", "Netzwerk & Internet");
@@ -327,6 +424,11 @@ public final class OnyxStrings {
         de.put("spot_settings_title", "OnyxTV Einstellungen");
         de.put("spot_settings_sub", "OnyxTV v%s • Uhr, Fernbedienung & Updates");
         de.put("spot_settings_update", "OnyxTV %s ist zur Installation bereit");
+        de.put("spot_remote_sub", "Fernbedienungstasten individuell belegen");
+        de.put("spot_hidden_sub", "Ausgeblendete Apps wiederherstellen");
+        de.put("spot_protected_badge", "Geschützt");
+        de.put("dock_all_hidden_title", "Alle Apps ausgeblendet");
+        de.put("dock_all_hidden_sub", "OnyxTV Einstellungen zum Wiederherstellen öffnen");
         de.put("bt_title", "Bluetooth");
         de.put("bt_checking", "Geräte werden geprüft…");
         de.put("bt_off", "Bluetooth ist aus");
@@ -356,9 +458,6 @@ public final class OnyxStrings {
         de.put("set_clock", "Uhrzeitformat");
         de.put("set_clock_24", "24 Stunden");
         de.put("set_clock_12", "12 Stunden");
-        de.put("set_lang", "Sprache");
-        de.put("set_btn_yt", "YouTube-Taste");
-        de.put("set_btn_nf", "Netflix-Taste");
         de.put("set_hidden", "Ausgeblendete Apps");
         de.put("set_hidden_none", "Keine");
         de.put("set_hidden_count", "%d ausgeblendet ›");
@@ -370,7 +469,7 @@ public final class OnyxStrings {
         de.put("set_remote_count", "%d belegt ›");
         de.put("set_remote_add", "+ Taste neu belegen");
         de.put("set_remote_press", "Beliebige Taste drücken… (Zurück zum Abbrechen)");
-        de.put("set_remote_remove", "Entfernen");
+        de.put("set_remote_hint", "◀ ▶ oder OK ändern  •  OK halten zum Entfernen");
         de.put("set_remote_empty", "Noch keine Tasten belegt.");
         de.put("set_service_off", "Fernbedienungsdienst aus");
         de.put("set_service_fix", "Aktivieren ›");
@@ -443,15 +542,14 @@ public final class OnyxStrings {
         de.put("ov_done_many", "%d Apps beendet");
         de.put("ov_done_all", "Alle Apps beendet • Leistung aufgefrischt");
         de.put("ov_single_done", "%s beendet");
-        TABLES.put(LANG_DE, de);
+        return de;
+    }
 
-        Map<String, String> es = new HashMap<>();
-        es.put("lang_name", "Español");
-        es.put("metric_cpu", "CPU");
+    private static Map<String, String> buildEs() {
+        Map<String, String> es = new HashMap<>(150);
         es.put("metric_ram", "RAM");
         es.put("metric_disk", "DISCO");
         es.put("spot_boost_title", "Optimizar Rendimiento");
-        es.put("spot_boost_sub", "Forzar detención de apps y liberar memoria");
         es.put("spot_bt_title", "Mandos y Accesorios");
         es.put("spot_bt_sub", "Vincular y gestionar dispositivos Bluetooth");
         es.put("spot_wifi_title", "Red e Internet");
@@ -459,6 +557,11 @@ public final class OnyxStrings {
         es.put("spot_settings_title", "Ajustes de OnyxTV");
         es.put("spot_settings_sub", "OnyxTV v%s • Reloj, mando y actualizaciones");
         es.put("spot_settings_update", "OnyxTV %s está listo para instalar");
+        es.put("spot_remote_sub", "Personalizar botones del mando");
+        es.put("spot_hidden_sub", "Restaurar apps ocultas del inicio");
+        es.put("spot_protected_badge", "Protegida");
+        es.put("dock_all_hidden_title", "Todas las apps ocultas");
+        es.put("dock_all_hidden_sub", "Abre Ajustes de OnyxTV para restaurarlas");
         es.put("bt_title", "Bluetooth");
         es.put("bt_checking", "Comprobando dispositivos…");
         es.put("bt_off", "Bluetooth desactivado");
@@ -488,9 +591,6 @@ public final class OnyxStrings {
         es.put("set_clock", "Formato de Reloj");
         es.put("set_clock_24", "24 horas");
         es.put("set_clock_12", "12 horas");
-        es.put("set_lang", "Idioma");
-        es.put("set_btn_yt", "Botón YouTube");
-        es.put("set_btn_nf", "Botón Netflix");
         es.put("set_hidden", "Apps Ocultas");
         es.put("set_hidden_none", "Ninguna");
         es.put("set_hidden_count", "%d ocultas ›");
@@ -502,7 +602,7 @@ public final class OnyxStrings {
         es.put("set_remote_count", "%d asignados ›");
         es.put("set_remote_add", "+ Asignar Botón del Mando");
         es.put("set_remote_press", "Pulsa cualquier botón del mando… (Atrás para cancelar)");
-        es.put("set_remote_remove", "Quitar");
+        es.put("set_remote_hint", "◀ ▶ o OK cambiar  •  Mantén OK para quitar");
         es.put("set_remote_empty", "No hay botones asignados.");
         es.put("set_service_off", "Servicio del Mando Desactivado");
         es.put("set_service_fix", "Activar ›");
@@ -575,15 +675,14 @@ public final class OnyxStrings {
         es.put("ov_done_many", "%d apps detenidas");
         es.put("ov_done_all", "Todas las apps detenidas • Rendimiento optimizado");
         es.put("ov_single_done", "%s detenida");
-        TABLES.put(LANG_ES, es);
+        return es;
+    }
 
-        Map<String, String> fr = new HashMap<>();
-        fr.put("lang_name", "Français");
-        fr.put("metric_cpu", "CPU");
+    private static Map<String, String> buildFr() {
+        Map<String, String> fr = new HashMap<>(150);
         fr.put("metric_ram", "RAM");
         fr.put("metric_disk", "DISK");
         fr.put("spot_boost_title", "Optimiser");
-        fr.put("spot_boost_sub", "Forcer l'arrêt des apps et libérer la mémoire");
         fr.put("spot_bt_title", "Télécommandes et Accessoires");
         fr.put("spot_bt_sub", "Associer et gérer les appareils Bluetooth");
         fr.put("spot_wifi_title", "Réseau et Internet");
@@ -591,6 +690,11 @@ public final class OnyxStrings {
         fr.put("spot_settings_title", "Paramètres OnyxTV");
         fr.put("spot_settings_sub", "OnyxTV v%s • Horloge, télécommande et MAJ");
         fr.put("spot_settings_update", "OnyxTV %s est prêt à être installé");
+        fr.put("spot_remote_sub", "Personnaliser les boutons de la télécommande");
+        fr.put("spot_hidden_sub", "Restaurer les apps masquées de l'accueil");
+        fr.put("spot_protected_badge", "Protégée");
+        fr.put("dock_all_hidden_title", "Toutes les apps sont masquées");
+        fr.put("dock_all_hidden_sub", "Ouvrez Paramètres OnyxTV pour les restaurer");
         fr.put("bt_title", "Bluetooth");
         fr.put("bt_checking", "Vérification des appareils…");
         fr.put("bt_off", "Bluetooth désactivé");
@@ -620,9 +724,6 @@ public final class OnyxStrings {
         fr.put("set_clock", "Format d'horloge");
         fr.put("set_clock_24", "24 heures");
         fr.put("set_clock_12", "12 heures");
-        fr.put("set_lang", "Langue");
-        fr.put("set_btn_yt", "Bouton YouTube");
-        fr.put("set_btn_nf", "Bouton Netflix");
         fr.put("set_hidden", "Apps Masquées");
         fr.put("set_hidden_none", "Aucune");
         fr.put("set_hidden_count", "%d masquée(s) ›");
@@ -634,7 +735,7 @@ public final class OnyxStrings {
         fr.put("set_remote_count", "%d mappé(s) ›");
         fr.put("set_remote_add", "+ Mapper un Bouton");
         fr.put("set_remote_press", "Appuyez sur un bouton… (Retour pour annuler)");
-        fr.put("set_remote_remove", "Retirer");
+        fr.put("set_remote_hint", "◀ ▶ ou OK changer  •  Appui long OK pour retirer");
         fr.put("set_remote_empty", "Aucun bouton mappé.");
         fr.put("set_service_off", "Service Télécommande Inactif");
         fr.put("set_service_fix", "Activer ›");
@@ -707,15 +808,14 @@ public final class OnyxStrings {
         fr.put("ov_done_many", "%d apps arrêtées");
         fr.put("ov_done_all", "Toutes les apps arrêtées • Optimisé");
         fr.put("ov_single_done", "%s arrêtée");
-        TABLES.put(LANG_FR, fr);
+        return fr;
+    }
 
-        Map<String, String> it = new HashMap<>();
-        it.put("lang_name", "Italiano");
-        it.put("metric_cpu", "CPU");
+    private static Map<String, String> buildIt() {
+        Map<String, String> it = new HashMap<>(150);
         it.put("metric_ram", "RAM");
         it.put("metric_disk", "DISCO");
         it.put("spot_boost_title", "Ottimizza Prestazioni");
-        it.put("spot_boost_sub", "Interrompi le app e libera la memoria");
         it.put("spot_bt_title", "Telecomandi e Accessori");
         it.put("spot_bt_sub", "Associa e gestisci dispositivi Bluetooth");
         it.put("spot_wifi_title", "Rete e Internet");
@@ -723,6 +823,11 @@ public final class OnyxStrings {
         it.put("spot_settings_title", "Impostazioni OnyxTV");
         it.put("spot_settings_sub", "OnyxTV v%s • Orologio, telecomando e aggiornamenti");
         it.put("spot_settings_update", "OnyxTV %s è pronto per l'installazione");
+        it.put("spot_remote_sub", "Personalizza i tasti del telecomando");
+        it.put("spot_hidden_sub", "Ripristina le app nascoste dalla home");
+        it.put("spot_protected_badge", "Protetta");
+        it.put("dock_all_hidden_title", "Tutte le app nascoste");
+        it.put("dock_all_hidden_sub", "Apri Impostazioni OnyxTV per ripristinarle");
         it.put("bt_title", "Bluetooth");
         it.put("bt_checking", "Controllo dispositivi…");
         it.put("bt_off", "Bluetooth disattivato");
@@ -752,9 +857,6 @@ public final class OnyxStrings {
         it.put("set_clock", "Formato Orologio");
         it.put("set_clock_24", "24 ore");
         it.put("set_clock_12", "12 ore");
-        it.put("set_lang", "Lingua");
-        it.put("set_btn_yt", "Tasto YouTube");
-        it.put("set_btn_nf", "Tasto Netflix");
         it.put("set_hidden", "App Nascoste");
         it.put("set_hidden_none", "Nessuna");
         it.put("set_hidden_count", "%d nascoste ›");
@@ -766,7 +868,7 @@ public final class OnyxStrings {
         it.put("set_remote_count", "%d mappati ›");
         it.put("set_remote_add", "+ Mappa un Tasto");
         it.put("set_remote_press", "Premi un tasto del telecomando… (Indietro per annullare)");
-        it.put("set_remote_remove", "Rimuovi");
+        it.put("set_remote_hint", "◀ ▶ o OK cambia  •  Tieni OK per rimuovere");
         it.put("set_remote_empty", "Nessun tasto mappato.");
         it.put("set_service_off", "Servizio Telecomando Disattivo");
         it.put("set_service_fix", "Attiva ›");
@@ -790,13 +892,13 @@ public final class OnyxStrings {
         it.put("sub_tivimate", "TV Live e IPTV");
         it.put("sub_crunchyroll", "Streaming Anime");
         it.put("sub_playstore", "App e Aggiornamenti");
-        it.put("sub_settings", "Preferenze di Sistema");
+        it.put("sub_settings", "Preferenze Sistema");
         it.put("upd_title", "Aggiornamento");
         it.put("upd_avail", "Aggiornamento Disponibile");
         it.put("upd_ver_new", "Installata v%s  →  Nuova %s");
-        it.put("upd_ver_cur", "Installata v%s  •  Aggiornato");
-        it.put("upd_checking", "Controllo su GitHub dell'ultima versione…");
-        it.put("upd_btn_checking", "Controllo…");
+        it.put("upd_ver_cur", "Installata v%s  •  Aggiornata");
+        it.put("upd_checking", "Controllo ultima versione su GitHub…");
+        it.put("upd_btn_checking", "Verifica…");
         it.put("upd_latest", "Stai usando l'ultima versione di OnyxTV.");
         it.put("upd_btn_check", "Cerca Aggiornamenti");
         it.put("upd_btn_now", "Aggiorna Ora");
@@ -839,73 +941,6 @@ public final class OnyxStrings {
         it.put("ov_done_many", "%d app chiuse");
         it.put("ov_done_all", "Tutte le app chiuse • Prestazioni ottimizzate");
         it.put("ov_single_done", "%s chiusa");
-        TABLES.put(LANG_IT, it);
-    }
-
-    private OnyxStrings() {}
-
-    public static boolean isSupported(String lang) {
-        return lang != null && TABLES.containsKey(lang);
-    }
-
-    public static Locale getLocale(String lang) {
-        if (lang == null) return Locale.ENGLISH;
-        switch (lang) {
-            case LANG_RO: return new Locale("ro", "RO");
-            case LANG_DE: return Locale.GERMAN;
-            case LANG_ES: return new Locale("es", "ES");
-            case LANG_FR: return Locale.FRENCH;
-            case LANG_IT: return Locale.ITALIAN;
-            default: return Locale.ENGLISH;
-        }
-    }
-
-    public static String get(String lang, String key) {
-        Map<String, String> table = TABLES.get(lang);
-        if (table != null) {
-            String v = table.get(key);
-            if (v != null) return v;
-        }
-        Map<String, String> fallback = TABLES.get(LANG_EN);
-        String v = fallback != null ? fallback.get(key) : null;
-        return v != null ? v : key;
-    }
-
-    public static String fmt(String lang, String key, Object... args) {
-        try {
-            return String.format(getLocale(lang), get(lang, key), args);
-        } catch (Exception e) {
-            return get(lang, key);
-        }
-    }
-
-    public static String getAppSubtitle(String lang, String pkg) {
-        if (pkg == null) return get(lang, "app_default_sub");
-        switch (pkg) {
-            case "org.jellyfin.androidtv": return get(lang, "sub_jellyfin");
-            case "com.google.android.youtube.tv": return get(lang, "sub_youtube");
-            case "com.liskovsoft.smarttubetv.beta":
-            case "com.teamsmart.videomanager.tv": return get(lang, "sub_smarttube");
-            case "com.netflix.ninja": return get(lang, "sub_netflix");
-            case "tv.twitch.android.app": return get(lang, "sub_twitch");
-            case "com.plexapp.android": return get(lang, "sub_plex");
-            case "com.spotify.tv.android": return get(lang, "sub_spotify");
-            case "com.stremio.one": return get(lang, "sub_stremio");
-            case "org.xbmc.kodi": return get(lang, "sub_kodi");
-            case "com.disney.disneyplus": return get(lang, "sub_disney");
-            case "com.amazon.amazonvideo.livingroom": return get(lang, "sub_prime");
-            case "org.videolan.vlc": return get(lang, "sub_vlc");
-            case "com.apple.atve.androidtv.appletv": return get(lang, "sub_appletv");
-            case "com.wbd.stream":
-            case "com.hbo.hbonow": return get(lang, "sub_max");
-            case "tv.emby.embyatv": return get(lang, "sub_emby");
-            case "com.limelight":
-            case "com.limelight.noir": return get(lang, "sub_moonlight");
-            case "ar.tvplayer.tv": return get(lang, "sub_tivimate");
-            case "com.crunchyroll.crunchyroid": return get(lang, "sub_crunchyroll");
-            case "com.android.vending": return get(lang, "sub_playstore");
-            case "com.android.tv.settings": return get(lang, "sub_settings");
-            default: return get(lang, "app_default_sub");
-        }
+        return it;
     }
 }
