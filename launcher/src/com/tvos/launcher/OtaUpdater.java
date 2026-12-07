@@ -63,6 +63,8 @@ public class OtaUpdater {
     }
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static volatile String cachedEtag = null;
+    private static volatile ReleaseInfo cachedRelease = null;
 
     public static void checkForUpdate(final String currentVersion, final CheckCallback callback) {
         new Thread(() -> {
@@ -76,8 +78,16 @@ public class OtaUpdater {
                 conn.setReadTimeout(8000);
                 conn.setRequestProperty("Accept", "application/vnd.github+json");
                 conn.setRequestProperty("User-Agent", "OnyxTV/" + currentVersion);
+                String etag = cachedEtag;
+                if (etag != null && !etag.isEmpty() && cachedRelease != null) {
+                    conn.setRequestProperty("If-None-Match", etag);
+                }
 
                 int code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_NOT_MODIFIED && cachedRelease != null) {
+                    postCheck(callback, cachedRelease, null);
+                    return;
+                }
                 if (code != HttpURLConnection.HTTP_OK) {
                     postCheck(callback, null, "GitHub API HTTP " + code);
                     return;
@@ -118,6 +128,11 @@ public class OtaUpdater {
                     && apkUrl != null && !apkUrl.isEmpty();
 
                 ReleaseInfo info = new ReleaseInfo(tag, cleanVer, summary, apkUrl, apkSize, newer);
+                String newEtag = conn.getHeaderField("ETag");
+                if (newEtag != null && !newEtag.isEmpty()) {
+                    cachedEtag = newEtag;
+                    cachedRelease = info;
+                }
                 postCheck(callback, info, null);
             } catch (Exception e) {
                 Log.w(TAG, "Update check failed: " + e.getMessage());

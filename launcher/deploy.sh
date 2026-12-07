@@ -2,7 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APK_PATH="$SCRIPT_DIR/build/onyxtv-launcher.apk"
+VERSION_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$SCRIPT_DIR/AndroidManifest.xml" | head -n 1)"
+APK_PATH="$SCRIPT_DIR/build/onyxtv-v${VERSION_NAME:-dev}.apk"
 PKG="com.tvos.launcher"
 SERIAL="${1:-}"
 

@@ -24,6 +24,8 @@ BUILD_DIR="$SCRIPT_DIR/build"
 CLASSES_DIR="$BUILD_DIR/classes"
 RES_COMPILED="$BUILD_DIR/res.zip"
 KEYSTORE="$SCRIPT_DIR/debug.keystore"
+VERSION_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$SCRIPT_DIR/AndroidManifest.xml" | head -n 1)"
+APK_NAME="onyxtv-v${VERSION_NAME:-dev}.apk"
 
 rm -rf "$BUILD_DIR"
 mkdir -p "$CLASSES_DIR"
@@ -49,6 +51,7 @@ javac --release 11 \
 
 echo "4. Dexing with d8..."
 "$BUILD_TOOLS/d8" \
+  --release \
   --min-api 29 \
   --lib "$PLATFORM_JAR" \
   --output "$BUILD_DIR" \
@@ -74,8 +77,8 @@ fi
   --ks "$KEYSTORE" \
   --ks-pass pass:android \
   --key-pass pass:android \
-  --out "$BUILD_DIR/onyxtv-launcher.apk" \
+  --out "$BUILD_DIR/$APK_NAME" \
   "$BUILD_DIR/aligned.apk"
 
-ls -lh "$BUILD_DIR/onyxtv-launcher.apk"
-echo "Build succeeded: $BUILD_DIR/onyxtv-launcher.apk"
+ls -lh "$BUILD_DIR/$APK_NAME"
+echo "Build succeeded: $BUILD_DIR/$APK_NAME"

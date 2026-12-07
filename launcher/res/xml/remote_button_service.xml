@@ -5,4 +5,5 @@
     android:accessibilityFlags="flagRequestFilterKeyEvents"
     android:canRequestFilterKeyEvents="true"
     android:canRetrieveWindowContent="true"
-    android:notificationTimeout="60" />
+    android:notificationTimeout="60"
+    android:packageNames="com.android.tv.settings" />

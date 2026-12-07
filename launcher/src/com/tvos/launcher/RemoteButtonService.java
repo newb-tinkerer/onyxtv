@@ -41,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -130,6 +131,34 @@ public class RemoteButtonService extends AccessibilityService {
 
     public static boolean isReady() {
         return instance != null;
+    }
+
+    public static void handleAssistTrigger(Context ctx) {
+        KeyCaptureListener cap = keyCaptureListener;
+        if (cap != null) {
+            keyCaptureListener = null;
+            new Handler(Looper.getMainLooper()).post(() -> cap.onKeyCaptured(KeyEvent.KEYCODE_ASSIST));
+            return;
+        }
+        String target = OnyxPrefs.getMappedTarget(ctx, KeyEvent.KEYCODE_ASSIST);
+        if (target == null || target.isEmpty() || OnyxPrefs.ACTION_REFRESH_PERF.equals(target)) {
+            triggerPerformanceReset(null);
+            return;
+        }
+        RemoteButtonService svc = instance;
+        if (svc != null) {
+            svc.handler.post(() -> svc.launchApp(target));
+        } else {
+            try {
+                PackageManager pm = ctx.getPackageManager();
+                Intent intent = pm.getLeanbackLaunchIntentForPackage(target);
+                if (intent == null) intent = pm.getLaunchIntentForPackage(target);
+                if (intent != null) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                    ctx.startActivity(intent);
+                }
+            } catch (Exception ignored) {}
+        }
     }
 
     public static boolean triggerPerformanceReset(ResetCallback callback) {
@@ -279,13 +308,14 @@ public class RemoteButtonService extends AccessibilityService {
                     try {
                         PackageManager pm = getPackageManager();
                         String selfPkg = getPackageName();
+                        Set<String> protectedPkgs = OnyxPrefs.getProtectedPackages(RemoteButtonService.this);
 
                         // 1. Kill cached background processes across non-stopped installed apps
                         List<ApplicationInfo> installed = pm.getInstalledApplications(0);
                         for (ApplicationInfo app : installed) {
                             if ((app.flags & ApplicationInfo.FLAG_STOPPED) != 0) continue;
                             String pkg = app.packageName;
-                            if (pkg == null || pkg.equals(selfPkg)) continue;
+                            if (pkg == null || pkg.equals(selfPkg) || protectedPkgs.contains(pkg)) continue;
                             if (pkg.equals("android")
                                     || pkg.equals("com.android.systemui")
                                     || pkg.equals(PKG_TV_SETTINGS)
@@ -321,6 +351,7 @@ public class RemoteButtonService extends AccessibilityService {
                             String pkg = entry.getKey();
                             if (pkg.equals(selfPkg)
                                     || pkg.equals(PKG_TV_SETTINGS)
+                                    || protectedPkgs.contains(pkg)
                                     || pkg.equals("me.efesser.flauncher")
                                     || pkg.equals("com.google.android.apps.tv.launcherx")
                                     || pkg.equals("com.google.android.tvlauncher")) {
@@ -820,23 +851,26 @@ public class RemoteButtonService extends AccessibilityService {
             return true;
         }
 
-        // Chromecast Voice Remote (G9N9N): Top-right black Assistant/Voice button -> Performance Reset
+        // Chromecast Voice Remote (G9N9N): Assistant/Voice button -> user mapping or default Performance Reset
         if (code == KeyEvent.KEYCODE_ASSIST
                 || code == KeyEvent.KEYCODE_VOICE_ASSIST
                 || code == KeyEvent.KEYCODE_SEARCH) {
             if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                Log.i(TAG, "Assistant button pressed (keyCode=" + code + ") -> triggering performance reset");
-                startPerformanceReset(null);
+                Log.i(TAG, "Assistant button pressed (keyCode=" + code + ")");
+                handleAssistTrigger(this);
             }
             return true;
         }
 
-        // Generic user-configured remote button shortcuts (works on any Android TV remote)
-        Map<Integer, String> mappings = OnyxPrefs.getButtonMappings(this);
-        String targetPkg = mappings.get(code);
+        // Generic user-configured remote button shortcuts (zero-allocation cached lookup)
+        String targetPkg = OnyxPrefs.getMappedTarget(this, code);
         if (targetPkg != null && !targetPkg.isEmpty()) {
             if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                launchApp(targetPkg);
+                if (OnyxPrefs.ACTION_REFRESH_PERF.equals(targetPkg)) {
+                    startPerformanceReset(null);
+                } else {
+                    launchApp(targetPkg);
+                }
             }
             return true;
         }

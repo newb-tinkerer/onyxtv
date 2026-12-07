@@ -2,6 +2,7 @@ package com.tvos.launcher;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.util.SparseArray;
 import android.view.KeyEvent;
 
 import java.util.ArrayList;
@@ -23,13 +24,17 @@ public final class OnyxPrefs {
     private static final String KEY_CLOCK_MODE = "clock_mode";
     private static final String KEY_APP_ORDER = "app_order";
     private static final String KEY_HIDDEN_APPS = "hidden_apps";
+    private static final String KEY_PROTECTED_APPS = "protected_apps";
     private static final String KEY_BUTTON_MAP = "button_map_v2";
 
     public static final int CLOCK_24H = 1;
     public static final int CLOCK_12H = 2;
 
+    public static final String ACTION_REFRESH_PERF = "__action_refresh_perf__";
     public static final String DEFAULT_YOUTUBE_PKG = "com.google.android.youtube.tv";
     public static final String DEFAULT_NETFLIX_PKG = "org.jellyfin.androidtv";
+
+    private static volatile SparseArray<String> cachedButtonMap = null;
 
     private OnyxPrefs() {}
 
@@ -102,6 +107,55 @@ public final class OnyxPrefs {
         prefs(ctx).edit().putStringSet(KEY_HIDDEN_APPS, Collections.emptySet()).apply();
     }
 
+    public static Set<String> getProtectedPackages(Context ctx) {
+        Set<String> stored = prefs(ctx).getStringSet(KEY_PROTECTED_APPS, null);
+        if (stored == null || stored.isEmpty()) {
+            return new HashSet<>();
+        }
+        return new HashSet<>(stored);
+    }
+
+    public static boolean isProtectedPackage(Context ctx, String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        Set<String> stored = prefs(ctx).getStringSet(KEY_PROTECTED_APPS, null);
+        return stored != null && stored.contains(pkg);
+    }
+
+    public static boolean toggleProtectedPackage(Context ctx, String pkg) {
+        Set<String> set = getProtectedPackages(ctx);
+        boolean nowProtected;
+        if (set.contains(pkg)) {
+            set.remove(pkg);
+            nowProtected = false;
+        } else {
+            set.add(pkg);
+            nowProtected = true;
+        }
+        prefs(ctx).edit().putStringSet(KEY_PROTECTED_APPS, set).apply();
+        return nowProtected;
+    }
+
+    /**
+     * Zero-allocation lookup for RemoteButtonService.onKeyEvent().
+     */
+    public static String getMappedTarget(Context ctx, int keyCode) {
+        SparseArray<String> cache = cachedButtonMap;
+        if (cache == null) {
+            cache = buildButtonMapCache(ctx);
+            cachedButtonMap = cache;
+        }
+        return cache.get(keyCode);
+    }
+
+    private static SparseArray<String> buildButtonMapCache(Context ctx) {
+        Map<Integer, String> map = getButtonMappings(ctx);
+        SparseArray<String> arr = new SparseArray<>(map.size());
+        for (Map.Entry<Integer, String> e : map.entrySet()) {
+            arr.put(e.getKey(), e.getValue());
+        }
+        return arr;
+    }
+
     /**
      * Generic hardware remote button -> target package mapping.
      * Pre-populated with Chromecast defaults (BUTTON_3 -> YouTube, BUTTON_4 -> Jellyfin)
@@ -154,10 +208,17 @@ public final class OnyxPrefs {
             sb.append(e.getKey()).append('=').append(e.getValue());
         }
         prefs(ctx).edit().putString(KEY_BUTTON_MAP, sb.toString()).apply();
+        SparseArray<String> arr = new SparseArray<>(map.size());
+        for (Map.Entry<Integer, String> e : map.entrySet()) {
+            arr.put(e.getKey(), e.getValue());
+        }
+        cachedButtonMap = arr;
     }
 
     public static String friendlyKeyName(int keyCode) {
         switch (keyCode) {
+            case KeyEvent.KEYCODE_ASSIST:
+            case KeyEvent.KEYCODE_VOICE_ASSIST: return "Assistant";
             case KeyEvent.KEYCODE_BUTTON_3: return "Button 3 (YouTube)";
             case KeyEvent.KEYCODE_BUTTON_4: return "Button 4 (Netflix)";
             case KeyEvent.KEYCODE_PROG_RED: return "Red Button";

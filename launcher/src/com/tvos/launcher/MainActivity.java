@@ -51,6 +51,7 @@ import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileReader;
 import java.lang.reflect.Method;
 import java.net.Inet4Address;
@@ -174,10 +175,14 @@ public class MainActivity extends Activity {
     private boolean isDownloadingUpdate = false;
     private OtaUpdater.ReleaseInfo latestRelease = null;
     private long lastUpdateCheckMs = 0L;
-    private String installedVersionName = "0.3";
+    private String installedVersionName = "1.0";
     private boolean otaReceiverRegistered = false;
     private boolean pkgReceiverRegistered = false;
     private boolean screenReceiverRegistered = false;
+    private boolean timeReceiverRegistered = false;
+    private boolean networkCallbackRegistered = false;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private volatile boolean appsDirty = true;
     private volatile boolean isResumed = false;
     private String currentLang = OnyxStrings.LANG_EN;
 
@@ -190,6 +195,22 @@ public class MainActivity extends Activity {
     private boolean appMenuVisible = false;
     private String appMenuTargetPkg = null;
     private volatile String pendingAppInfoPkg = null;
+    private View uninstallScrim;
+    private final Runnable hideUninstallScrimRunnable = () -> {
+        if (uninstallScrim != null && isResumed && !this.isActivityDestroyed) {
+            uninstallScrim.animate().cancel();
+            uninstallScrim.animate()
+                .alpha(0f)
+                .setDuration(180)
+                .setInterpolator(TEXT_INTERPOLATOR)
+                .withEndAction(() -> {
+                    if (uninstallScrim != null && isResumed) {
+                        uninstallScrim.setVisibility(View.GONE);
+                    }
+                })
+                .start();
+        }
+    };
 
     // All installed launchable apps (including hidden ones, used for remote button assignment)
     private final List<AppEntry> allInstalledApps = new ArrayList<>();
@@ -218,6 +239,7 @@ public class MainActivity extends Activity {
     private final List<String> lastLoadedPackages = new ArrayList<>();
     private final Set<String> knownDockPackages = new HashSet<>();
     private String lastSpotlightPkg = "";
+    private String lastFocusedDockPkg = null;
     private String lastTimeStr = "";
     private String lastAmPmStr = "";
     private String lastDateStr = "";
@@ -229,6 +251,13 @@ public class MainActivity extends Activity {
     private boolean procStatBlocked = false;
     private long prevIdleUsSum = -1;
     private long prevIdleSampleNs = -1;
+    private File[] cachedIdleFiles = null;
+    private int cachedIdleCores = 0;
+    private boolean idleFilesScanned = false;
+    private final byte[] sysfsBuf = new byte[64];
+
+    private static Method cachedBtIsConnectedMethod = null;
+    private static boolean btIsConnectedChecked = false;
 
     private static final Map<String, Integer> PINNED_PRIORITY = new HashMap<>();
 
@@ -274,10 +303,12 @@ public class MainActivity extends Activity {
     private final BroadcastReceiver packageReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            appsDirty = true;
             synchronized (lastLoadedPackages) {
                 lastLoadedPackages.clear();
             }
             loadAppsAsync();
+            updateSystemStatsAsync(true);
 
             if (intent != null && Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())
                     && !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
@@ -326,13 +357,17 @@ public class MainActivity extends Activity {
     };
     private boolean btReceiverRegistered = false;
 
+    private final BroadcastReceiver timeTickReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            updateClock();
+        }
+    };
+
     private final Runnable statusTicker = new Runnable() {
         @Override
         public void run() {
-            updateClock();
-            updateSystemStatsAsync();
-            updateWifiStatusAsync();
-            updateBluetoothStatusAsync();
+            updateSystemStatsAsync(false);
             refreshRunningDotsAsync();
             handler.postDelayed(this, 4000);
         }
@@ -540,6 +575,15 @@ public class MainActivity extends Activity {
         appMenuOverlay = buildAppMenuOverlay();
         root.addView(appMenuOverlay);
 
+        uninstallScrim = new View(this);
+        uninstallScrim.setLayoutParams(new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        uninstallScrim.setBackgroundColor(0xFF0A0B0F);
+        uninstallScrim.setVisibility(View.GONE);
+        uninstallScrim.setAlpha(0f);
+        root.addView(uninstallScrim);
+
         setContentView(root);
 
         try {
@@ -575,6 +619,7 @@ public class MainActivity extends Activity {
         boolean nextDemo = intent != null && intent.getBooleanExtra("demo_carousel", false);
         if (nextDemo != demoCarouselMode) {
             demoCarouselMode = nextDemo;
+            appsDirty = true;
             synchronized (lastLoadedPackages) {
                 lastLoadedPackages.clear();
             }
@@ -587,18 +632,28 @@ public class MainActivity extends Activity {
         super.onResume();
         isResumed = true;
         pendingAppInfoPkg = null;
+        if (uninstallScrim != null && uninstallScrim.getVisibility() == View.VISIBLE) {
+            handler.removeCallbacks(hideUninstallScrimRunnable);
+            handler.postDelayed(hideUninstallScrimRunnable, 220);
+        }
         if (getIntent() != null && getIntent().hasExtra("demo_carousel")) {
             demoCarouselMode = getIntent().getBooleanExtra("demo_carousel", false);
         }
         registerBluetoothReceiver();
+        registerTimeReceiver();
+        registerNetworkCallback();
         updateClock();
-        updateSystemStatsAsync();
+        updateSystemStatsAsync(true);
         updateWifiStatusAsync();
         updateBluetoothStatusAsync();
         handler.removeCallbacks(statusTicker);
         // Prime CPU delta after return/overlay transitions settle, then tick every 4s
         handler.postDelayed(statusTicker, 1500);
-        loadAppsAsync();
+        if (appsDirty) {
+            loadAppsAsync();
+        } else {
+            refreshRunningDotsAsync();
+        }
         // Periodically re-check GitHub Releases every 6 hours
         if (lastUpdateCheckMs > 0 && (System.currentTimeMillis() - lastUpdateCheckMs) > 6L * 60L * 60L * 1000L) {
             handler.postDelayed(() -> triggerUpdateCheck(false), 2500);
@@ -609,9 +664,21 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         isResumed = false;
-        cancelRemoteKeyCapture();
+        handler.removeCallbacks(hideUninstallScrimRunnable);
+        if (uninstallScrim != null && uninstallScrim.getVisibility() == View.VISIBLE) {
+            uninstallScrim.animate().cancel();
+            uninstallScrim.setAlpha(1f);
+        }
         handler.removeCallbacks(statusTicker);
         unregisterBluetoothReceiver();
+        unregisterTimeReceiver();
+        unregisterNetworkCallback();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        cancelRemoteKeyCapture();
     }
 
     @Override
@@ -758,6 +825,37 @@ public class MainActivity extends Activity {
                 }
                 return true;
             }
+        } else if (event.getAction() == KeyEvent.ACTION_DOWN && !appCards.isEmpty()) {
+            int code = event.getKeyCode();
+            View cur = getCurrentFocus();
+            if (cur == bluetoothButton || cur == wifiButton || cur == settingsButton) {
+                if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    AppCardView target = appCards.get(0);
+                    if (lastFocusedDockPkg != null) {
+                        for (AppCardView c : appCards) {
+                            if (lastFocusedDockPkg.equals(c.packageName)) {
+                                target = c;
+                                break;
+                            }
+                        }
+                    }
+                    target.requestFocus();
+                    return true;
+                }
+                if ((code == KeyEvent.KEYCODE_DPAD_LEFT && cur == bluetoothButton)
+                        || (code == KeyEvent.KEYCODE_DPAD_RIGHT && cur == settingsButton)
+                        || code == KeyEvent.KEYCODE_DPAD_UP) {
+                    return true;
+                }
+            }
+            if ((code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)
+                    && cur instanceof AppCardView) {
+                int idx = appCards.indexOf(cur);
+                if ((code == KeyEvent.KEYCODE_DPAD_LEFT && idx == 0)
+                        || (code == KeyEvent.KEYCODE_DPAD_RIGHT && idx == appCards.size() - 1)) {
+                    return true;
+                }
+            }
         }
         return super.dispatchKeyEvent(event);
     }
@@ -821,6 +919,65 @@ public class MainActivity extends Activity {
             unregisterReceiver(bluetoothReceiver);
         } catch (Exception ignored) {}
         btReceiverRegistered = false;
+    }
+
+    private void registerTimeReceiver() {
+        if (timeReceiverRegistered) return;
+        try {
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_TIME_TICK);
+            filter.addAction(Intent.ACTION_TIME_CHANGED);
+            filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+            registerReceiver(timeTickReceiver, filter);
+            timeReceiverRegistered = true;
+        } catch (Exception ignored) {}
+    }
+
+    private void unregisterTimeReceiver() {
+        if (!timeReceiverRegistered) return;
+        try {
+            unregisterReceiver(timeTickReceiver);
+        } catch (Exception ignored) {}
+        timeReceiverRegistered = false;
+    }
+
+    private void registerNetworkCallback() {
+        if (networkCallbackRegistered) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            if (networkCallback == null) {
+                networkCallback = new ConnectivityManager.NetworkCallback() {
+                    @Override
+                    public void onAvailable(Network network) {
+                        updateWifiStatusAsync();
+                    }
+
+                    @Override
+                    public void onLost(Network network) {
+                        updateWifiStatusAsync();
+                    }
+
+                    @Override
+                    public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                        updateWifiStatusAsync();
+                    }
+                };
+            }
+            cm.registerDefaultNetworkCallback(networkCallback);
+            networkCallbackRegistered = true;
+        } catch (Exception ignored) {}
+    }
+
+    private void unregisterNetworkCallback() {
+        if (!networkCallbackRegistered || networkCallback == null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                cm.unregisterNetworkCallback(networkCallback);
+            }
+        } catch (Exception ignored) {}
+        networkCallbackRegistered = false;
     }
 
     // --- TOP-RIGHT TELEMETRY CAPSULE (CPU | RAM | STORAGE) ---
@@ -889,9 +1046,11 @@ public class MainActivity extends Activity {
             try {
                 PackageManager pm = getPackageManager();
                 String selfPkg = getPackageName();
+                Set<String> protectedPkgs = OnyxPrefs.getProtectedPackages(MainActivity.this);
                 for (ApplicationInfo app : pm.getInstalledApplications(0)) {
                     String pkg = app.packageName;
-                    if (pkg == null || pkg.equals(selfPkg) || pkg.equals("android")
+                    if (pkg == null || pkg.equals(selfPkg) || protectedPkgs.contains(pkg)
+                            || pkg.equals("android")
                             || pkg.equals("com.android.systemui")
                             || pkg.equals("com.android.tv.settings")
                             || pkg.equals("com.android.bluetooth")
@@ -2100,30 +2259,27 @@ public class MainActivity extends Activity {
         synchronized (allInstalledApps) {
             apps = new ArrayList<>(allInstalledApps);
         }
-        if (apps.isEmpty()) return;
 
         Map<Integer, String> mappings = OnyxPrefs.getButtonMappings(this);
         String currentPkg = mappings.get(keyCode);
 
-        // Allow cycling through all installed apps + a "Remove" slot at the end
-        int totalSlots = apps.size() + 1;
+        // Slot 0: Refresh Performance action; Slots 1..N: installed apps (wraps cleanly; long-press row to remove)
+        int appCount = apps.size();
+        int totalSlots = appCount + 1;
         int idx = -1;
-        for (int i = 0; i < apps.size(); i++) {
-            if (apps.get(i).pkg.equals(currentPkg)) {
-                idx = i;
-                break;
+        if (OnyxPrefs.ACTION_REFRESH_PERF.equals(currentPkg)) {
+            idx = 0;
+        } else {
+            for (int i = 0; i < appCount; i++) {
+                if (apps.get(i).pkg.equals(currentPkg)) {
+                    idx = i + 1;
+                    break;
+                }
             }
         }
         int nextIdx = idx < 0 ? 0 : (idx + delta + totalSlots) % totalSlots;
-        if (nextIdx == apps.size()) {
-            OnyxPrefs.removeButtonMapping(this, keyCode);
-            rebuildRemoteShortcutsList(-1);
-            refreshSettingsDropdownContent();
-            List<View> f = collectSettingsFocusables();
-            if (!f.isEmpty()) f.get(0).requestFocus();
-            return;
-        }
-        OnyxPrefs.setButtonMapping(this, keyCode, apps.get(nextIdx).pkg);
+        String nextTarget = nextIdx == 0 ? OnyxPrefs.ACTION_REFRESH_PERF : apps.get(nextIdx - 1).pkg;
+        OnyxPrefs.setButtonMapping(this, keyCode, nextTarget);
         rebuildRemoteShortcutsList(keyCode);
         refreshSettingsDropdownContent();
     }
@@ -2205,6 +2361,7 @@ public class MainActivity extends Activity {
                 str("set_hidden_unhide"),
                 () -> {
                     OnyxPrefs.unhidePackage(MainActivity.this, pkg);
+                    appsDirty = true;
                     synchronized (lastLoadedPackages) {
                         lastLoadedPackages.clear();
                     }
@@ -2248,6 +2405,9 @@ public class MainActivity extends Activity {
     }
 
     private String resolveAppLabel(String pkg) {
+        if (OnyxPrefs.ACTION_REFRESH_PERF.equals(pkg)) {
+            return str("remote_action_refresh");
+        }
         synchronized (allInstalledApps) {
             for (AppEntry e : allInstalledApps) {
                 if (e.pkg.equals(pkg)) return e.label;
@@ -2267,6 +2427,7 @@ public class MainActivity extends Activity {
         Set<String> hidden = OnyxPrefs.getHiddenPackages(this);
         if (hidden.isEmpty()) return;
         OnyxPrefs.restoreAllHiddenPackages(this);
+        appsDirty = true;
         synchronized (lastLoadedPackages) {
             lastLoadedPackages.clear();
         }
@@ -2555,6 +2716,10 @@ public class MainActivity extends Activity {
     }
 
     private void updateSystemStatsAsync() {
+        updateSystemStatsAsync(true);
+    }
+
+    private void updateSystemStatsAsync(final boolean includeStorage) {
         if (isActivityDestroyed) return;
         bgExecutor.execute(() -> {
             // 1. CPU
@@ -2577,19 +2742,22 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) {}
 
-            // 3. Storage (/data)
-            String diskText = "--";
+            // 3. Storage (/data) — only refreshed on resume/package change/reset
+            String diskText = null;
             float diskRatio = 0f;
-            try {
-                StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
-                long totalBytes = stat.getTotalBytes();
-                long availBytes = stat.getAvailableBytes();
-                long usedBytes = Math.max(0L, totalBytes - availBytes);
-                double totalGb = totalBytes / (1024.0 * 1024.0 * 1024.0);
-                double usedGb = usedBytes / (1024.0 * 1024.0 * 1024.0);
-                diskRatio = totalBytes > 0 ? (float) (usedBytes / (double) totalBytes) : 0f;
-                diskText = String.format(Locale.US, "%.1f/%.1fG", usedGb, totalGb);
-            } catch (Exception ignored) {}
+            if (includeStorage) {
+                diskText = "--";
+                try {
+                    StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
+                    long totalBytes = stat.getTotalBytes();
+                    long availBytes = stat.getAvailableBytes();
+                    long usedBytes = Math.max(0L, totalBytes - availBytes);
+                    double totalGb = totalBytes / (1024.0 * 1024.0 * 1024.0);
+                    double usedGb = usedBytes / (1024.0 * 1024.0 * 1024.0);
+                    diskRatio = totalBytes > 0 ? (float) (usedBytes / (double) totalBytes) : 0f;
+                    diskText = String.format(Locale.US, "%.1f/%.1fG", usedGb, totalGb);
+                } catch (Exception ignored) {}
+            }
 
             final String fRamText = ramText;
             final float fRamRatio = ramRatio;
@@ -2600,7 +2768,9 @@ public class MainActivity extends Activity {
                 if (isActivityDestroyed) return;
                 cpuMetric.update(cpuText, cpuRatio);
                 ramMetric.update(fRamText, fRamRatio);
-                storageMetric.update(fDiskText, fDiskRatio);
+                if (fDiskText != null) {
+                    storageMetric.update(fDiskText, fDiskRatio);
+                }
             });
         });
     }
@@ -2642,30 +2812,38 @@ public class MainActivity extends Activity {
 
         // Secondary (Android 10-14 SELinux-safe): true kernel CPU utilization via cpuidle state*/time delta
         int cores = Math.max(1, Runtime.getRuntime().availableProcessors());
-        long idleUsSum = 0;
-        int validCores = 0;
-        for (int c = 0; c < cores; c++) {
-            long coreIdle = 0;
-            boolean foundState = false;
-            for (int s = 0; s < 8; s++) {
-                long t = readLongFile("/sys/devices/system/cpu/cpu" + c + "/cpuidle/state" + s + "/time");
-                if (t < 0) break;
-                coreIdle += t;
-                foundState = true;
+        if (!idleFilesScanned) {
+            idleFilesScanned = true;
+            List<File> files = new ArrayList<>();
+            int validCores = 0;
+            for (int c = 0; c < cores; c++) {
+                boolean foundState = false;
+                for (int s = 0; s < 8; s++) {
+                    File f = new File("/sys/devices/system/cpu/cpu" + c + "/cpuidle/state" + s + "/time");
+                    if (!f.canRead()) break;
+                    files.add(f);
+                    foundState = true;
+                }
+                if (foundState) validCores++;
             }
-            if (foundState) {
-                idleUsSum += coreIdle;
-                validCores++;
+            if (!files.isEmpty()) {
+                cachedIdleFiles = files.toArray(new File[0]);
+                cachedIdleCores = validCores;
             }
         }
-        if (validCores > 0) {
+        if (cachedIdleFiles != null && cachedIdleCores > 0) {
+            long idleUsSum = 0;
+            for (File f : cachedIdleFiles) {
+                long t = readLongFileFast(f);
+                if (t >= 0) idleUsSum += t;
+            }
             long nowNs = System.nanoTime();
             int pct = -1;
             if (prevIdleUsSum >= 0 && prevIdleSampleNs > 0) {
                 long deltaWallUs = (nowNs - prevIdleSampleNs) / 1000L;
                 long deltaIdleUs = idleUsSum - prevIdleUsSum;
                 if (deltaWallUs > 50_000L && deltaIdleUs >= 0) {
-                    double totalCapUs = deltaWallUs * (double) validCores;
+                    double totalCapUs = deltaWallUs * (double) cachedIdleCores;
                     double busyRatio = 1.0 - (deltaIdleUs / totalCapUs);
                     pct = (int) Math.round(Math.max(0.0, Math.min(1.0, busyRatio)) * 100.0);
                 }
@@ -2682,8 +2860,8 @@ public class MainActivity extends Activity {
         double sumRatio = 0.0;
         int freqCores = 0;
         for (int i = 0; i < cores; i++) {
-            long cur = readLongFile("/sys/devices/system/cpu/cpu" + i + "/cpufreq/scaling_cur_freq");
-            long max = readLongFile("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq");
+            long cur = readLongFileFast(new File("/sys/devices/system/cpu/cpu" + i + "/cpufreq/scaling_cur_freq"));
+            long max = readLongFileFast(new File("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq"));
             if (cur > 0 && max > 0) {
                 sumRatio += Math.min(1.0, cur / (double) max);
                 freqCores++;
@@ -2695,12 +2873,22 @@ public class MainActivity extends Activity {
         return -1;
     }
 
-    private long readLongFile(String path) {
-        File f = new File(path);
-        if (!f.canRead()) return -1L;
-        try (BufferedReader br = new BufferedReader(new FileReader(f))) {
-            String s = br.readLine();
-            return s != null ? Long.parseLong(s.trim()) : -1L;
+    private long readLongFileFast(File f) {
+        try (FileInputStream fis = new FileInputStream(f)) {
+            int n = fis.read(sysfsBuf);
+            if (n <= 0) return -1L;
+            long val = 0L;
+            boolean hasDigit = false;
+            for (int i = 0; i < n; i++) {
+                int b = sysfsBuf[i];
+                if (b >= '0' && b <= '9') {
+                    val = val * 10L + (b - '0');
+                    hasDigit = true;
+                } else if (hasDigit) {
+                    break;
+                }
+            }
+            return hasDigit ? val : -1L;
         } catch (Exception e) {
             return -1L;
         }
@@ -2749,15 +2937,23 @@ public class MainActivity extends Activity {
                     enabled = true;
                     Set<String> connectedAddrs = new HashSet<>();
 
-                    // 1. Check all bonded devices via BluetoothDevice.isConnected() (covers HID remotes, audio, gamepads)
+                    // 1. Check all bonded devices via cached BluetoothDevice.isConnected()
                     try {
                         Set<BluetoothDevice> bonded = adapter.getBondedDevices();
                         if (bonded != null) {
-                            Method isConnectedMethod = BluetoothDevice.class.getMethod("isConnected");
-                            for (BluetoothDevice dev : bonded) {
-                                Object res = isConnectedMethod.invoke(dev);
-                                if (Boolean.TRUE.equals(res) && dev.getAddress() != null) {
-                                    connectedAddrs.add(dev.getAddress());
+                            if (!btIsConnectedChecked) {
+                                btIsConnectedChecked = true;
+                                try {
+                                    cachedBtIsConnectedMethod = BluetoothDevice.class.getMethod("isConnected");
+                                } catch (Exception ignored) {}
+                            }
+                            Method isConnectedMethod = cachedBtIsConnectedMethod;
+                            if (isConnectedMethod != null) {
+                                for (BluetoothDevice dev : bonded) {
+                                    Object res = isConnectedMethod.invoke(dev);
+                                    if (Boolean.TRUE.equals(res) && dev.getAddress() != null) {
+                                        connectedAddrs.add(dev.getAddress());
+                                    }
                                 }
                             }
                         }
@@ -2813,6 +3009,7 @@ public class MainActivity extends Activity {
     private void loadAppsAsync() {
         if (isActivityDestroyed) return;
         bgExecutor.execute(() -> {
+            appsDirty = false;
             PackageManager pm = getPackageManager();
             Map<String, ResolveInfo> found = new LinkedHashMap<>();
 
@@ -2991,15 +3188,16 @@ public class MainActivity extends Activity {
         dockRow.setGravity(count < 4 ? Gravity.START : Gravity.CENTER_HORIZONTAL);
         dockRow.setClipChildren(false);
         dockRow.setClipToPadding(false);
-        dockRow.setPadding(0, dp(16), 0, dp(4));
+        int rowPadH = scrollable ? dp(PAGE_PAD_H_DP) : 0;
+        dockRow.setPadding(rowPadH, dp(20), rowPadH, dp(8));
 
         final HorizontalScrollView carouselScroll = scrollable ? new HorizontalScrollView(this) : null;
         if (carouselScroll != null) {
             carouselScroll.setHorizontalScrollBarEnabled(false);
             carouselScroll.setHorizontalFadingEdgeEnabled(true);
-            carouselScroll.setFadingEdgeLength(dp(36));
-            carouselScroll.setClipChildren(false);
-            carouselScroll.setClipToPadding(false);
+            carouselScroll.setFadingEdgeLength(dp(44));
+            carouselScroll.setClipChildren(true);
+            carouselScroll.setClipToPadding(true);
         }
         dockRowView = dockRow;
         dockScrollView = carouselScroll;
@@ -3029,6 +3227,7 @@ public class MainActivity extends Activity {
             card.setOnFocusChangeListener((v, hasFocus) -> {
                 card.setFocusedVisual(hasFocus);
                 if (hasFocus) {
+                    lastFocusedDockPkg = pkg;
                     if (isRearrangingApps) {
                         if (grabbedCard != null) {
                             updateSpotlightText("__rearrange_move__", grabbedCard.label, str("rearrange_move"));
@@ -3116,9 +3315,11 @@ public class MainActivity extends Activity {
             carouselScroll.addView(dockRow, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ));
-            dockHost.addView(carouselScroll, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ));
+            FrameLayout.LayoutParams scrollLp = new FrameLayout.LayoutParams(
+                dm.widthPixels, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            scrollLp.leftMargin = -dp(PAGE_PAD_H_DP);
+            dockHost.addView(carouselScroll, scrollLp);
         } else {
             dockHost.addView(dockRow, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -3306,10 +3507,45 @@ public class MainActivity extends Activity {
                 closeAppMenu(true);
                 forceStopSingleApp(pkg, label);
             });
+            boolean isProtected = OnyxPrefs.isProtectedPackage(this, pkg);
+            addAppMenuItem(str(isProtected ? "menu_unprotect" : "menu_protect"), true, () -> {
+                boolean nowProtected = OnyxPrefs.toggleProtectedPackage(MainActivity.this, pkg);
+                closeAppMenu(true);
+                Toast.makeText(
+                    MainActivity.this,
+                    fmt(nowProtected ? "toast_protected" : "toast_unprotected", label),
+                    Toast.LENGTH_SHORT
+                ).show();
+            });
             addAppMenuItem(str("menu_hide"), true, () -> {
                 closeAppMenu(false);
                 hideAppFromDock(pkg, label);
             });
+            if (isUninstallableApp(pkg)) {
+                addAppMenuItem(str("menu_uninstall"), true, () -> {
+                    closeAppMenu(false);
+                    try {
+                        if (uninstallScrim != null) {
+                            handler.removeCallbacks(hideUninstallScrimRunnable);
+                            uninstallScrim.animate().cancel();
+                            uninstallScrim.setAlpha(1f);
+                            uninstallScrim.setVisibility(View.VISIBLE);
+                        }
+                        Intent del = new Intent(Intent.ACTION_DELETE);
+                        del.setData(Uri.parse("package:" + pkg));
+                        del.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                        startActivity(del);
+                    } catch (Exception e) {
+                        if (uninstallScrim != null) {
+                            uninstallScrim.setVisibility(View.GONE);
+                        }
+                        pendingAppInfoPkg = pkg;
+                        Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                        i.setData(Uri.parse("package:" + pkg));
+                        startActivity(i);
+                    }
+                });
+            }
         }
 
         addAppMenuItem(str("menu_info"), true, () -> {
@@ -3515,8 +3751,18 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean isUninstallableApp(String pkg) {
+        try {
+            ApplicationInfo ai = getPackageManager().getApplicationInfo(pkg, 0);
+            return (ai.flags & ApplicationInfo.FLAG_SYSTEM) == 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void hideAppFromDock(String pkg, String label) {
         OnyxPrefs.hidePackage(this, pkg);
+        appsDirty = true;
         synchronized (lastLoadedPackages) {
             lastLoadedPackages.clear();
         }
@@ -3553,6 +3799,7 @@ public class MainActivity extends Activity {
         final TextView labelView;
         final TextView valueView;
         final TopBarIcons.MiniBarView barView;
+        private String lastText = "--";
 
         MetricItem(Context ctx, String label, int barWidthPx) {
             root = new LinearLayout(ctx);
@@ -3599,7 +3846,10 @@ public class MainActivity extends Activity {
         }
 
         void update(String text, float ratio) {
-            valueView.setText(text);
+            if (!text.equals(lastText)) {
+                lastText = text;
+                valueView.setText(text);
+            }
             barView.setProgress(ratio);
         }
     }
