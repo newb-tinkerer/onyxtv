@@ -41,7 +41,7 @@ I wanted a dead-simple dark launcher that stays out of the way, shows basic syst
 - **RAM & Disk:** Live used/total readouts with thin usage bars. Wi-Fi (`NetworkCallback`), Bluetooth (`BroadcastReceiver`), and Clock (`ACTION_TIME_TICK`) are event-driven to avoid background polling.
 - **Bluetooth (`ᛒ 1`):** Shows how many Bluetooth devices are currently connected. Clicking it opens a dropdown with paired devices, live status, and a shortcut to **Remotes & Accessories**.
 - **Wi-Fi / Ethernet:** Shows connection state (slashed when offline). Clicking it opens a dropdown with the network name, IP address, signal strength, link speed, and a shortcut to **Network Settings**.
-- **OnyxTV Settings (sliders icon):** Opens a floating dropdown with **Clock Format** (`24h` / `12h`), **Remote Shortcuts** (remap any hardware button—including the Assistant button—to any app or **Refresh Performance**), **Hidden Apps**, **Refresh Performance (`↻`)**, and **Software Update** (ETag-cached GitHub Releases check + one-click OTA via `PackageInstaller`).
+- **OnyxTV Settings (sliders icon):** Opens a floating dropdown with **Clock Format** (`24h` / `12h`), **Remote Shortcuts** (remap any hardware button, including the Assistant button, to any app or **Refresh Performance**), **Hidden Apps**, **Refresh Performance (`↻`)**, and **Software Update** (ETag-cached GitHub Releases check + one-click OTA via `PackageInstaller`).
 - **Auto Localization:** Automatically matches Android TV's system language (`English`, `Română`, `Deutsch`, `Español`, `Français`, `Italiano`, defaulting to English for unsupported locales), including localized Force Stop automation.
 
 ---
@@ -81,7 +81,7 @@ Need a VPN or background utility to stay alive? Long-press its card and toggle *
 
 <div align="center">
   <img src="docs/screenshots/app-carousel.gif" alt="Scrollable Carousel" width="100%" />
-  <sub><em>Up to 5 apps sit in a stationary grid aligned with the page margins; with 6 or more apps, the dock switches to a full-bleed horizontal carousel with smooth screen-edge fades.</em></sub>
+  <sub><em>Up to 5 apps sit in a stationary grid aligned with the page margins. With 6 or more apps, the dock switches to a full-bleed horizontal carousel with smooth screen-edge fades.</em></sub>
 </div>
 
 ---
@@ -201,4 +201,4 @@ onyxtv/
 
 ## License
 
-[MIT](LICENSE) — Newb Tinkerer
+[MIT](LICENSE) - Newb Tinkerer
