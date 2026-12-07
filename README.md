@@ -25,6 +25,8 @@ My Chromecast with Google TV (HD) only has ~1.4 GB of usable RAM and 4.4 GB of s
 
 I wanted a dead-simple dark launcher that stays out of the way, shows basic system stats at a glance, and lets me kill background apps with one button press. Everything here is plain Java built directly with `aapt2`, `javac`, and `d8 --release`, so the whole APK comes out to around **96 KB**.
 
+There is no catch, no tracking, and no data collection of any kind. The only network request OnyxTV ever makes is checking GitHub Releases for updates. Everything is open source, safe to try, and completely reversible. It is just a free launcher built to help older or low-RAM TV devices feel fast again.
+
 ---
 
 ## What's included
