@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
@@ -63,6 +64,14 @@ public final class AppGlyphs {
     }
 
     public static View createGlyphView(Context ctx, String pkg, int iconSize) {
+        return createGlyphView(ctx, pkg, iconSize, false);
+    }
+
+    public static View createFallbackGlyphView(Context ctx, String pkg, int iconSize) {
+        return createGlyphView(ctx, pkg, iconSize, true);
+    }
+
+    private static View createGlyphView(Context ctx, String pkg, int iconSize, boolean includeFallbacks) {
         if (pkg == null) return null;
         View v = null;
         int w = iconSize;
@@ -71,6 +80,10 @@ public final class AppGlyphs {
         switch (pkg) {
             case "org.jellyfin.androidtv":
                 v = new JellyfinGlyphView(ctx);
+                break;
+            case "org.moonfin.androidtv":
+                if (!includeFallbacks) return null;
+                v = new MoonfinGlyphView(ctx);
                 break;
             case "com.google.android.youtube.tv":
             case "com.liskovsoft.smarttubetv.beta":
@@ -228,6 +241,97 @@ public final class AppGlyphs {
         protected void onDraw(Canvas canvas) {
             canvas.drawPath(outerPath, outerStroke);
             canvas.drawPath(innerPath, innerFill);
+        }
+    }
+
+    /** Moonfin: borderless crescent + dorsal fin + wave glyph matching its official vector mark. */
+    private static class MoonfinGlyphView extends View {
+        private final Paint topPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint wavePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path topPath = new Path();
+        private final Path wavePath = new Path();
+
+        MoonfinGlyphView(Context context) {
+            super(context);
+            topPaint.setStyle(Paint.Style.FILL);
+            wavePaint.setStyle(Paint.Style.FILL);
+            wavePaint.setColor(0xFF00A4DC);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w <= 0 || h <= 0) return;
+
+            topPath.reset();
+            topPath.moveTo(580.593f, 137.312f);
+            topPath.cubicTo(580.829f, 138.749f, 578.829f, 138.709f, 577.801f, 138.994f);
+            topPath.cubicTo(568.109f, 141.681f, 557.691f, 143.164f, 547.834f, 146.037f);
+            topPath.cubicTo(426.043f, 181.541f, 345.685f, 296.527f, 367.913f, 424.486f);
+            topPath.cubicTo(380.340f, 496.026f, 422.961f, 543.693f, 500.362f, 521.565f);
+            topPath.cubicTo(588.508f, 496.366f, 599.791f, 420.502f, 648.201f, 357.404f);
+            topPath.cubicTo(668.496f, 330.951f, 693.025f, 307.831f, 719.683f, 287.886f);
+            topPath.cubicTo(723.775f, 284.824f, 764.642f, 256.331f, 766.593f, 258.306f);
+            topPath.cubicTo(761.619f, 277.183f, 753.968f, 295.232f, 748.882f, 314.084f);
+            topPath.cubicTo(731.506f, 378.480f, 725.715f, 476.477f, 816.597f, 478.309f);
+            topPath.lineTo(806.584f, 518.299f);
+            topPath.cubicTo(790.138f, 510.682f, 773.009f, 505.037f, 754.954f, 502.442f);
+            topPath.cubicTo(723.229f, 497.881f, 686.699f, 501.896f, 655.405f, 508.608f);
+            topPath.cubicTo(574.322f, 525.999f, 505.481f, 580.024f, 423.607f, 597.810f);
+            topPath.cubicTo(358.354f, 611.986f, 252.092f, 605.773f, 224.578f, 532.817f);
+            topPath.cubicTo(191.721f, 445.694f, 207.449f, 335.923f, 259.374f, 259.578f);
+            topPath.cubicTo(329.708f, 156.173f, 458.551f, 108.174f, 580.593f, 137.312f);
+            topPath.close();
+
+            wavePath.reset();
+            wavePath.moveTo(796.599f, 546.311f);
+            wavePath.cubicTo(787.816f, 568.955f, 776.284f, 590.608f, 761.995f, 610.220f);
+            wavePath.cubicTo(745.082f, 603.185f, 726.287f, 601.266f, 708.056f, 602.261f);
+            wavePath.cubicTo(606.785f, 607.784f, 524.263f, 698.113f, 419.602f, 691.313f);
+            wavePath.lineTo(434.410f, 695.990f);
+            wavePath.cubicTo(529.255f, 724.594f, 615.624f, 650.694f, 705.107f, 646.313f);
+            wavePath.cubicTo(708.177f, 646.163f, 730.590f, 645.911f, 730.577f, 648.803f);
+            wavePath.cubicTo(688.356f, 691.577f, 632.915f, 722.637f, 573.786f, 734.992f);
+            wavePath.cubicTo(453.036f, 760.222f, 331.428f, 708.389f, 261.609f, 608.786f);
+            wavePath.lineTo(262.093f, 607.308f);
+            wavePath.cubicTo(287.377f, 627.048f, 319.671f, 640.737f, 351.390f, 646.011f);
+            wavePath.cubicTo(485.755f, 668.356f, 560.708f, 568.262f, 680.412f, 543.617f);
+            wavePath.cubicTo(719.682f, 535.531f, 757.934f, 534.758f, 796.599f, 546.311f);
+            wavePath.close();
+
+            RectF b1 = new RectF();
+            RectF b2 = new RectF();
+            topPath.computeBounds(b1, true);
+            wavePath.computeBounds(b2, true);
+            b1.union(b2);
+
+            float pad = Math.min(w, h) * 0.06f;
+            float availW = Math.max(1f, w - pad * 2f);
+            float availH = Math.max(1f, h - pad * 2f);
+            float scale = Math.min(availW / Math.max(1f, b1.width()), availH / Math.max(1f, b1.height()));
+            float dx = (w - b1.width() * scale) * 0.5f - b1.left * scale;
+            float dy = (h - b1.height() * scale) * 0.5f - b1.top * scale;
+
+            Matrix m = new Matrix();
+            m.setScale(scale, scale);
+            m.postTranslate(dx, dy);
+            topPath.transform(m);
+            wavePath.transform(m);
+
+            float[] gradPts = {302.974f, 208.6414f, 709.6098f, 615.2772f};
+            m.mapPoints(gradPts);
+            topPaint.setShader(new LinearGradient(
+                gradPts[0], gradPts[1], gradPts[2], gradPts[3],
+                new int[]{0xFFAA5CC3, 0xFF9C62C5, 0xFF7672CB, 0xFF3A8CD4, 0xFF00A4DC},
+                new float[]{0.10f, 0.2029f, 0.3988f, 0.6646f, 0.8944f},
+                Shader.TileMode.CLAMP
+            ));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            canvas.drawPath(topPath, topPaint);
+            canvas.drawPath(wavePath, wavePaint);
         }
     }
 

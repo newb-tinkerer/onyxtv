@@ -35,8 +35,41 @@ public final class OnyxPrefs {
     public static final String DEFAULT_NETFLIX_PKG = "org.jellyfin.androidtv";
 
     private static volatile SparseArray<String> cachedButtonMap = null;
+    private static volatile float cachedAnimScale = 1.0f;
 
     private OnyxPrefs() {}
+
+    /**
+     * Refreshes the cached system ANIMATOR_DURATION_SCALE so animation helpers
+     * perform zero IPC during D-pad navigation.
+     */
+    public static void refreshAnimScale(Context ctx) {
+        try {
+            float s = android.provider.Settings.Global.getFloat(
+                ctx.getContentResolver(),
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1.0f
+            );
+            cachedAnimScale = s;
+        } catch (Exception ignored) {
+            cachedAnimScale = 1.0f;
+        }
+    }
+
+    /**
+     * Converts a desired real-time duration (ms) into the ValueAnimator/ViewPropertyAnimator
+     * duration needed to achieve smooth wall-clock timing even when OS animator_duration_scale
+     * is compressed (e.g. 0.5x from optimize.sh). Respects 0x (animations explicitly disabled).
+     */
+    public static long animDuration(long targetRealMs) {
+        float scale = cachedAnimScale;
+        if (scale <= 0.001f) return 0L;
+        if (scale < 0.99f) {
+            float effective = Math.max(0.25f, scale);
+            return Math.round(targetRealMs / effective);
+        }
+        return targetRealMs;
+    }
 
     private static SharedPreferences prefs(Context ctx) {
         return ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);

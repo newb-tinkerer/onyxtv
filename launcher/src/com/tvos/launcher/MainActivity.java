@@ -1,9 +1,11 @@
 package com.tvos.launcher;
 
+import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
@@ -19,7 +21,10 @@ import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -42,11 +47,14 @@ import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.Interpolator;
 import android.view.animation.LinearInterpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -71,6 +79,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * OnyxTV home activity.
@@ -79,7 +89,8 @@ import java.util.concurrent.Executors;
  */
 public class MainActivity extends Activity {
 
-    private static final DecelerateInterpolator TEXT_INTERPOLATOR = new DecelerateInterpolator();
+    private static final Interpolator ENTER_INTERPOLATOR = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
+    private static final Interpolator EXIT_INTERPOLATOR = new PathInterpolator(0.4f, 0f, 0.2f, 1f);
     private static final int PAGE_PAD_H_DP = 52;
     private static final Typeface SANS_LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL);
     private static final Typeface SANS_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -131,6 +142,9 @@ public class MainActivity extends Activity {
     private ScrollView btDevicesScroll;
     private LinearLayout btDevicesContainer;
     private TextView btActionBtn;
+    private boolean btUserNavigated = false;
+    private boolean isDisconnectingBt = false;
+    private volatile String activeRemoteInputName = null;
 
     // Wi-Fi dropdown UI
     private LinearLayout wifiDropdown;
@@ -214,8 +228,8 @@ public class MainActivity extends Activity {
             uninstallScrim.animate().cancel();
             uninstallScrim.animate()
                 .alpha(0f)
-                .setDuration(180)
-                .setInterpolator(TEXT_INTERPOLATOR)
+                .setDuration(OnyxPrefs.animDuration(200))
+                .setInterpolator(EXIT_INTERPOLATOR)
                 .withEndAction(() -> {
                     if (uninstallScrim != null && isResumed) {
                         uninstallScrim.setVisibility(View.GONE);
@@ -234,6 +248,7 @@ public class MainActivity extends Activity {
     private FrameLayout dockHost;
     private LinearLayout dockRowView;
     private HorizontalScrollView dockScrollView;
+    private ObjectAnimator dockScrollAnim;
     private int dockGapPx = 0;
     private boolean isRearrangingApps = false;
     private AppCardView grabbedCard = null;
@@ -270,6 +285,7 @@ public class MainActivity extends Activity {
 
     static {
         PINNED_PRIORITY.put("org.jellyfin.androidtv", 1);
+        PINNED_PRIORITY.put("org.moonfin.androidtv", 1);
         PINNED_PRIORITY.put("com.google.android.youtube.tv", 2);
         PINNED_PRIORITY.put("com.android.vending", 3);
         PINNED_PRIORITY.put("com.android.tv.settings", 4);
@@ -315,6 +331,8 @@ public class MainActivity extends Activity {
             if (changedPkg != null) {
                 synchronized (appIconCache) {
                     appIconCache.remove(changedPkg);
+                    String prefix = changedPkg + "/";
+                    appIconCache.entrySet().removeIf(e -> e.getKey().startsWith(prefix));
                 }
             }
             appsDirty = true;
@@ -367,6 +385,9 @@ public class MainActivity extends Activity {
         @Override
         public void onReceive(Context context, Intent intent) {
             updateBluetoothStatusAsync();
+            if (activeDropdown == DROPDOWN_BT) {
+                refreshBluetoothDropdownAsync();
+            }
         }
     };
     private boolean btReceiverRegistered = false;
@@ -381,6 +402,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        OnyxPrefs.refreshAnimScale(this);
         currentLang = OnyxPrefs.getLanguage(this);
         dateFmt = new SimpleDateFormat("EEEE, MMM d", OnyxStrings.getLocale(currentLang));
 
@@ -537,21 +559,30 @@ public class MainActivity extends Activity {
             }
         };
         heroTextGroup.setOrientation(LinearLayout.VERTICAL);
+        heroTextGroup.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
 
         spotlightTitle = new TextView(this);
         spotlightTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f);
         spotlightTitle.setTypeface(SANS_LIGHT);
         spotlightTitle.setTextColor(Color.WHITE);
         spotlightTitle.setLetterSpacing(-0.02f);
-        heroTextGroup.addView(spotlightTitle);
+        spotlightTitle.setSingleLine(true);
+        spotlightTitle.setEllipsize(TextUtils.TruncateAt.END);
+        heroTextGroup.addView(spotlightTitle, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
 
         spotlightSubtitle = new TextView(this);
         spotlightSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         spotlightSubtitle.setTypeface(SANS_REGULAR);
         spotlightSubtitle.setTextColor(0x9EFFFFFF);
         spotlightSubtitle.setLetterSpacing(0.03f);
+        spotlightSubtitle.setSingleLine(true);
+        spotlightSubtitle.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
         subLp.topMargin = dp(4);
         heroTextGroup.addView(spotlightSubtitle, subLp);
@@ -595,6 +626,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         isResumed = true;
+        OnyxPrefs.refreshAnimScale(this);
         pendingAppInfoPkg = null;
         if (uninstallScrim != null && uninstallScrim.getVisibility() == View.VISIBLE) {
             handler.removeCallbacks(hideUninstallScrimRunnable);
@@ -627,6 +659,10 @@ public class MainActivity extends Activity {
         super.onPause();
         isResumed = false;
         stopRearrangeWiggleAnimator();
+        if (dockScrollAnim != null) {
+            dockScrollAnim.cancel();
+            dockScrollAnim = null;
+        }
         handler.removeCallbacks(hideUninstallScrimRunnable);
         if (uninstallScrim != null && uninstallScrim.getVisibility() == View.VISIBLE) {
             uninstallScrim.animate().cancel();
@@ -658,6 +694,13 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null) {
+            InputDevice dev = event.getDevice();
+            if (dev != null && dev.getName() != null && !dev.getName().isEmpty()
+                    && !dev.isVirtual()) {
+                activeRemoteInputName = dev.getName();
+            }
+        }
         if (appMenuVisible) {
             int code = event.getKeyCode();
             if (code == KeyEvent.KEYCODE_BACK) {
@@ -721,30 +764,30 @@ public class MainActivity extends Activity {
             if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 return true;
             }
-            ScrollView activeScroll = activeDropdown == DROPDOWN_BT ? btDevicesScroll : null;
-            TextView activeBtn = activeDropdown == DROPDOWN_BT ? btActionBtn : wifiActionBtn;
+            if (activeDropdown == DROPDOWN_BT) {
+                if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                        btUserNavigated = true;
+                        int dir = (code == KeyEvent.KEYCODE_DPAD_DOWN) ? 1 : -1;
+                        View focused = getCurrentFocus();
+                        if (focused == btDevicesScroll && btDevicesScroll.canScrollVertically(dir)) {
+                            btDevicesScroll.smoothScrollBy(0, dir * dp(44));
+                        } else {
+                            moveFocusInBluetoothDropdown(dir);
+                        }
+                    }
+                    return true;
+                }
+                return super.dispatchKeyEvent(event);
+            }
+            TextView activeBtn = wifiActionBtn;
 
             if (code == KeyEvent.KEYCODE_DPAD_UP) {
-                if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                    boolean canScroll = activeScroll != null
-                        && (activeScroll.canScrollVertically(1) || activeScroll.canScrollVertically(-1));
-                    if (activeBtn != null && activeBtn.hasFocus() && canScroll) {
-                        activeScroll.requestFocus();
-                    } else if (activeScroll != null && activeScroll.hasFocus()) {
-                        activeScroll.smoothScrollBy(0, -dp(44));
-                    }
-                }
                 return true;
             }
             if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                    if (activeScroll != null && activeScroll.hasFocus()) {
-                        if (activeScroll.canScrollVertically(1)) {
-                            activeScroll.smoothScrollBy(0, dp(44));
-                        } else if (activeBtn != null) {
-                            activeBtn.requestFocus();
-                        }
-                    } else if (activeBtn != null && !activeBtn.hasFocus()) {
+                    if (activeBtn != null && !activeBtn.hasFocus()) {
                         activeBtn.requestFocus();
                     }
                 }
@@ -833,6 +876,7 @@ public class MainActivity extends Activity {
             f.addAction(Intent.ACTION_PACKAGE_ADDED);
             f.addAction(Intent.ACTION_PACKAGE_REMOVED);
             f.addAction(Intent.ACTION_PACKAGE_REPLACED);
+            f.addAction(Intent.ACTION_PACKAGE_CHANGED);
             f.addDataScheme("package");
             registerReceiver(packageReceiver, f);
             pkgReceiverRegistered = true;
@@ -1102,7 +1146,8 @@ public class MainActivity extends Activity {
             btn.animate()
                 .scaleX(hasFocus ? 1.08f : 1f)
                 .scaleY(hasFocus ? 1.08f : 1f)
-                .setDuration(140)
+                .setDuration(OnyxPrefs.animDuration(170))
+                .setInterpolator(ENTER_INTERPOLATOR)
                 .start();
             if (hasFocus && activeDropdown == DROPDOWN_NONE && !appMenuVisible) {
                 updateSpotlightText("__bluetooth__", str("spot_bt_title"), str("spot_bt_sub"));
@@ -1160,34 +1205,49 @@ public class MainActivity extends Activity {
         return bg;
     }
 
-    private void openBluetoothPairing() {
-        // 1. Google TV / Android TV "Remotes & Accessories" settings page
-        try {
-            Intent slice = new Intent("android.settings.SLICE_SETTINGS");
-            slice.putExtra("slice_uri", "content://com.android.tv.settings.accessories.sliceprovider/general");
-            slice.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(slice);
-            return;
-        } catch (Exception ignored) {}
+    private void openBluetoothSettings() {
+        // 1. Direct Google TV / Android TV "Remotes & Accessories" slice (works when WRITE_SECURE_SETTINGS is granted)
+        PackageManager pm = getPackageManager();
+        String sliceUri = null;
+        if (pm.resolveContentProvider("com.android.tv.settings.accessories.sliceprovider", 0) != null) {
+            sliceUri = "content://com.android.tv.settings.accessories.sliceprovider/general";
+        } else if (pm.resolveContentProvider("com.google.android.tv.btservices.settings.sliceprovider", 0) != null) {
+            sliceUri = "content://com.google.android.tv.btservices.settings.sliceprovider/general";
+        }
+        if (sliceUri != null) {
+            try {
+                Intent slice = new Intent("android.settings.SLICE_SETTINGS");
+                slice.putExtra("slice_uri", sliceUri);
+                slice.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(slice);
+                return;
+            } catch (Exception ignored) {}
+        }
 
-        // 2. Fallback: Pair accessory flow
-        try {
-            Intent pair = new Intent("com.google.android.intent.action.CONNECT_INPUT");
-            pair.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(pair);
-            return;
-        } catch (Exception ignored) {}
-
-        // 3. Standard Android Bluetooth settings fallback
+        // 2. Non-pairing Android Bluetooth Settings (skip if device resolves it to AddAccessoryActivity)
         try {
             Intent bt = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
-            bt.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(bt);
-        } catch (Exception e) {
+            ResolveInfo ri = pm.resolveActivity(bt, 0);
+            if (ri != null && ri.activityInfo != null
+                    && ri.activityInfo.name != null
+                    && !ri.activityInfo.name.contains("AddAccessory")) {
+                bt.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(bt);
+                return;
+            }
+        } catch (Exception ignored) {}
+
+        // 3. OTA-safe Chromecast / Google TV path: open Settings and jump straight into Remotes & Accessories
+        if (RemoteButtonService.isReady() && RemoteButtonService.triggerOpenRemotesAndAccessories()) {
+            return;
+        }
+
+        // 4. Safe fallback: main TV Settings (never jump directly into pairing scan)
+        try {
             Intent fallback = new Intent(Settings.ACTION_SETTINGS);
             fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(fallback);
-        }
+        } catch (Exception ignored) {}
     }
 
     // --- TOP-RIGHT WI-FI CIRCLE BUTTON ---
@@ -1214,7 +1274,8 @@ public class MainActivity extends Activity {
             btn.animate()
                 .scaleX(hasFocus ? 1.08f : 1f)
                 .scaleY(hasFocus ? 1.08f : 1f)
-                .setDuration(140)
+                .setDuration(OnyxPrefs.animDuration(170))
+                .setInterpolator(ENTER_INTERPOLATOR)
                 .start();
             if (hasFocus && activeDropdown == DROPDOWN_NONE && !appMenuVisible) {
                 updateSpotlightText("__wifi__", str("spot_wifi_title"), str("spot_wifi_sub"));
@@ -1289,7 +1350,8 @@ public class MainActivity extends Activity {
             btn.animate()
                 .scaleX(hasFocus ? 1.08f : 1f)
                 .scaleY(hasFocus ? 1.08f : 1f)
-                .setDuration(140)
+                .setDuration(OnyxPrefs.animDuration(170))
+                .setInterpolator(ENTER_INTERPOLATOR)
                 .start();
             if (hasFocus && activeDropdown == DROPDOWN_NONE && !appMenuVisible) {
                 updateSettingsSpotlight();
@@ -1474,6 +1536,9 @@ public class MainActivity extends Activity {
 
     private LinearLayout buildBluetoothDropdown() {
         LinearLayout panel = createDropdownPanelShell();
+        FrameLayout.LayoutParams panelLp = (FrameLayout.LayoutParams) panel.getLayoutParams();
+        panelLp.width = dp(376);
+        panel.setLayoutParams(panelLp);
 
         btTitleView = new TextView(this);
         btTitleView.setText(str("bt_title"));
@@ -1497,7 +1562,7 @@ public class MainActivity extends Activity {
 
         panel.addView(createDropdownDivider());
 
-        final int maxListHeight = dp(148);
+        final int maxListHeight = dp(196);
         btDevicesScroll = new ScrollView(this) {
             @Override
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
@@ -1509,12 +1574,12 @@ public class MainActivity extends Activity {
                 return 0xFF14161D;
             }
         };
-        btDevicesScroll.setFocusable(true);
+        btDevicesScroll.setFocusable(false);
         btDevicesScroll.setVerticalScrollBarEnabled(true);
         btDevicesScroll.setScrollbarFadingEnabled(false);
         btDevicesScroll.setVerticalFadingEdgeEnabled(true);
         btDevicesScroll.setFadingEdgeLength(dp(12));
-        btDevicesScroll.setPadding(dp(4), dp(2), dp(6), dp(2));
+        btDevicesScroll.setPadding(dp(2), dp(2), dp(2), dp(2));
 
         final GradientDrawable listNormalBg = new GradientDrawable();
         listNormalBg.setShape(GradientDrawable.RECTANGLE);
@@ -1541,7 +1606,7 @@ public class MainActivity extends Activity {
 
         btActionBtn = createDropdownActionButton(str("bt_action"), v -> {
             closeActiveDropdown(false);
-            openBluetoothPairing();
+            openBluetoothSettings();
         });
         panel.addView(btActionBtn);
         return panel;
@@ -1622,14 +1687,195 @@ public class MainActivity extends Activity {
     }
 
     private static class BtDeviceEntry {
+        final BluetoothDevice device;
         final String name;
         final boolean connected;
         final int batteryPct;
+        final boolean isRemote;
 
-        BtDeviceEntry(String name, boolean connected, int batteryPct) {
+        BtDeviceEntry(BluetoothDevice device, String name, boolean connected, int batteryPct, boolean isRemote) {
+            this.device = device;
             this.name = name;
             this.connected = connected;
             this.batteryPct = batteryPct;
+            this.isRemote = isRemote;
+        }
+    }
+
+    private boolean isRemoteControlDevice(BluetoothDevice dev, String name) {
+        String activeInput = activeRemoteInputName;
+        if (activeInput != null && name != null) {
+            String a = activeInput.trim().toLowerCase(Locale.US);
+            String n = name.trim().toLowerCase(Locale.US);
+            if (!a.isEmpty() && (n.equals(a) || n.contains(a) || a.contains(n))) {
+                return true;
+            }
+        }
+        try {
+            BluetoothClass btClass = dev != null ? dev.getBluetoothClass() : null;
+            if (btClass != null) {
+                int major = btClass.getMajorDeviceClass();
+                int devClass = btClass.getDeviceClass();
+                // Bluetooth CoD: Major Peripheral (0x0500), Minor Remote Control (0x000C)
+                if (major == BluetoothClass.Device.Major.PERIPHERAL && (devClass & 0x003C) == 0x000C) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {}
+        if (name != null) {
+            String lower = name.toLowerCase(Locale.US);
+            if (lower.contains("remote")
+                    || lower.contains("telecomand")
+                    || lower.contains("fernbedienung")
+                    || lower.contains("mando")
+                    || lower.contains("télécommande")
+                    || lower.contains("g9n9n")
+                    || lower.contains("rcu")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<View> collectBluetoothFocusables() {
+        List<View> list = new ArrayList<>();
+        boolean hasFocusableRow = false;
+        if (btDevicesContainer != null) {
+            for (int i = 0; i < btDevicesContainer.getChildCount(); i++) {
+                View c = btDevicesContainer.getChildAt(i);
+                if (c.getVisibility() == View.VISIBLE && c.isFocusable()) {
+                    list.add(c);
+                    hasFocusableRow = true;
+                }
+            }
+        }
+        if (!hasFocusableRow && btDevicesScroll != null && btDevicesScroll.isFocusable()
+                && (btDevicesScroll.canScrollVertically(1) || btDevicesScroll.canScrollVertically(-1))) {
+            list.add(btDevicesScroll);
+        }
+        if (btActionBtn != null) list.add(btActionBtn);
+        return list;
+    }
+
+    private void moveFocusInBluetoothDropdown(int delta) {
+        List<View> items = collectBluetoothFocusables();
+        if (items.isEmpty()) return;
+        View cur = getCurrentFocus();
+        int idx = items.indexOf(cur);
+        int next = idx < 0 ? 0 : Math.max(0, Math.min(items.size() - 1, idx + delta));
+        View target = items.get(next);
+        target.requestFocus();
+        if (btDevicesScroll != null && target != btActionBtn && target != btDevicesScroll) {
+            android.graphics.Rect r = new android.graphics.Rect(0, 0, target.getWidth(), target.getHeight());
+            btDevicesScroll.offsetDescendantRectToMyCoords(target, r);
+            int scrollY = btDevicesScroll.getScrollY();
+            int viewH = btDevicesScroll.getHeight();
+            if (r.top < scrollY + dp(6)) {
+                btDevicesScroll.smoothScrollTo(0, Math.max(0, r.top - dp(6)));
+            } else if (r.bottom > scrollY + viewH - dp(6)) {
+                btDevicesScroll.smoothScrollTo(0, r.bottom - viewH + dp(6));
+            }
+        }
+    }
+
+    private void disconnectBluetoothDevice(final BtDeviceEntry entry) {
+        if (entry == null || entry.device == null || isDisconnectingBt) return;
+        isDisconnectingBt = true;
+
+        BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
+        final BluetoothAdapter adapter = bm != null ? bm.getAdapter() : BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null || !adapter.isEnabled()) {
+            isDisconnectingBt = false;
+            return;
+        }
+
+        // Tier 1: Attempt direct BluetoothProfile proxy disconnect across active profiles
+        final int[] profiles = {
+            BluetoothProfile.A2DP,
+            BluetoothProfile.HEADSET,
+            4,  // BluetoothProfile.HID_HOST
+            21, // BluetoothProfile.HEARING_AID
+            22  // BluetoothProfile.LE_AUDIO
+        };
+        final AtomicInteger pending = new AtomicInteger(profiles.length);
+        final AtomicBoolean anyAccepted = new AtomicBoolean(false);
+        final AtomicBoolean finished = new AtomicBoolean(false);
+
+        final Runnable onAllProbesDone = () -> {
+            if (!finished.compareAndSet(false, true)) return;
+            handler.post(() -> {
+                if (isActivityDestroyed) {
+                    isDisconnectingBt = false;
+                    return;
+                }
+                if (anyAccepted.get()) {
+                    handler.postDelayed(() -> {
+                        isDisconnectingBt = false;
+                        updateBluetoothStatusAsync();
+                        if (activeDropdown == DROPDOWN_BT) {
+                            refreshBluetoothDropdownAsync();
+                        }
+                        Toast.makeText(MainActivity.this, fmt("bt_disconnected", entry.name), Toast.LENGTH_SHORT).show();
+                    }, 500);
+                } else {
+                    // Tier 2: Android 13/14 enforces BLUETOOTH_PRIVILEGED on profile disconnect;
+                    // use RemoteButtonService to disconnect cleanly via Remotes & Accessories
+                    if (RemoteButtonService.isReady()) {
+                        closeActiveDropdown(false);
+                        boolean started = RemoteButtonService.triggerBluetoothDisconnect(entry.name, success -> {
+                            isDisconnectingBt = false;
+                            updateBluetoothStatusAsync();
+                        });
+                        if (!started) {
+                            isDisconnectingBt = false;
+                            openBluetoothSettings();
+                        }
+                    } else {
+                        isDisconnectingBt = false;
+                        closeActiveDropdown(false);
+                        openBluetoothSettings();
+                    }
+                }
+            });
+        };
+
+        // Safety timeout in case a profile proxy never calls back onServiceConnected
+        handler.postDelayed(onAllProbesDone, 450);
+
+        for (final int profile : profiles) {
+            boolean requested = false;
+            try {
+                requested = adapter.getProfileProxy(getApplicationContext(), new BluetoothProfile.ServiceListener() {
+                    @Override
+                    public void onServiceConnected(int p, BluetoothProfile proxy) {
+                        try {
+                            if (proxy != null && proxy.getConnectionState(entry.device) == BluetoothProfile.STATE_CONNECTED) {
+                                Method disc = proxy.getClass().getMethod("disconnect", BluetoothDevice.class);
+                                Object res = disc.invoke(proxy, entry.device);
+                                if (Boolean.TRUE.equals(res)) {
+                                    anyAccepted.set(true);
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        } finally {
+                            try {
+                                adapter.closeProfileProxy(p, proxy);
+                            } catch (Exception ignored) {}
+                            if (pending.decrementAndGet() <= 0) {
+                                onAllProbesDone.run();
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void onServiceDisconnected(int p) {}
+                }, profile);
+            } catch (Exception ignored) {}
+            if (!requested) {
+                if (pending.decrementAndGet() <= 0) {
+                    onAllProbesDone.run();
+                }
+            }
         }
     }
 
@@ -1692,13 +1938,17 @@ public class MainActivity extends Activity {
                                     }
                                 } catch (Exception ignored) {}
                             }
-                            items.add(new BtDeviceEntry(name, conn, battery));
+                            boolean remote = isRemoteControlDevice(dev, name);
+                            items.add(new BtDeviceEntry(dev, name, conn, battery, remote));
                         }
                     }
                 }
             } catch (Exception ignored) {}
 
             Collections.sort(items, (a, b) -> {
+                boolean aDisc = a.connected && !a.isRemote;
+                boolean bDisc = b.connected && !b.isRemote;
+                if (aDisc != bDisc) return aDisc ? -1 : 1;
                 if (a.connected != b.connected) return a.connected ? -1 : 1;
                 return a.name.compareToIgnoreCase(b.name);
             });
@@ -1717,6 +1967,7 @@ public class MainActivity extends Activity {
                     btStatusSubtitle.setText(str("bt_off"));
                     btStatusSubtitle.setTextColor(0x99FFFFFF);
                     addBtEmptyLabel(str("bt_off_hint"));
+                    btDevicesScroll.setFocusable(false);
                     return;
                 }
 
@@ -1725,31 +1976,38 @@ public class MainActivity extends Activity {
 
                 if (items.isEmpty()) {
                     addBtEmptyLabel(str("bt_empty"));
+                    btDevicesScroll.setFocusable(false);
                     return;
                 }
 
+                View firstDisconnectRow = null;
                 for (int i = 0; i < items.size(); i++) {
-                    BtDeviceEntry entry = items.get(i);
+                    final BtDeviceEntry entry = items.get(i);
+                    final boolean canDisconnect = entry.connected && !entry.isRemote;
+
                     LinearLayout row = new LinearLayout(MainActivity.this);
                     row.setOrientation(LinearLayout.HORIZONTAL);
                     row.setGravity(Gravity.CENTER_VERTICAL);
                     LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                     );
-                    if (i > 0) rLp.topMargin = dp(8);
+                    if (i > 0) rLp.topMargin = dp(6);
 
                     View dot = new View(MainActivity.this);
                     int dotSize = dp(6);
                     LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dotSize, dotSize);
                     dLp.rightMargin = dp(9);
-                    GradientDrawable dotBg = new GradientDrawable();
+                    final GradientDrawable dotBg = new GradientDrawable();
                     dotBg.setShape(GradientDrawable.OVAL);
                     dotBg.setColor(entry.connected ? 0xFF5CE08C : 0x44FFFFFF);
                     dot.setBackground(dotBg);
                     row.addView(dot, dLp);
 
                     TextView nameTv = new TextView(MainActivity.this);
-                    nameTv.setText(entry.name);
+                    String displayName = (canDisconnect && entry.batteryPct >= 0)
+                        ? (entry.name + "  ·  " + entry.batteryPct + "%")
+                        : entry.name;
+                    nameTv.setText(displayName);
                     nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
                     nameTv.setTypeface(entry.connected ? SANS_MEDIUM : SANS_REGULAR);
                     nameTv.setTextColor(entry.connected ? 0xF0FFFFFF : 0x8CFFFFFF);
@@ -1759,23 +2017,85 @@ public class MainActivity extends Activity {
                     nLp.rightMargin = dp(8);
                     row.addView(nameTv, nLp);
 
-                    TextView stTv = new TextView(MainActivity.this);
-                    if (entry.connected && entry.batteryPct >= 0) {
-                        stTv.setText(entry.batteryPct + "%");
-                        stTv.setTextColor(0xB8FFFFFF);
-                    } else if (entry.connected) {
-                        stTv.setText(str("bt_connected"));
-                        stTv.setTextColor(0xFF6EE798);
+                    if (canDisconnect) {
+                        row.setPadding(dp(10), dp(7), dp(8), dp(7));
+                        row.setFocusable(true);
+                        row.setClickable(true);
+
+                        final GradientDrawable rowNormalBg = new GradientDrawable();
+                        rowNormalBg.setShape(GradientDrawable.RECTANGLE);
+                        rowNormalBg.setCornerRadius(dp(10));
+                        rowNormalBg.setColor(0x0AFFFFFF);
+                        final GradientDrawable rowFocusedBg = new GradientDrawable();
+                        rowFocusedBg.setShape(GradientDrawable.RECTANGLE);
+                        rowFocusedBg.setCornerRadius(dp(10));
+                        rowFocusedBg.setColor(0xF2FFFFFF);
+                        row.setBackground(rowNormalBg);
+
+                        TextView discBtn = new TextView(MainActivity.this);
+                        discBtn.setText(str("bt_disconnect"));
+                        discBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                        discBtn.setTypeface(SANS_MEDIUM);
+                        discBtn.setSingleLine(true);
+                        discBtn.setPadding(dp(9), dp(4), dp(9), dp(4));
+
+                        final GradientDrawable pillNormal = new GradientDrawable();
+                        pillNormal.setShape(GradientDrawable.RECTANGLE);
+                        pillNormal.setCornerRadius(dp(8));
+                        pillNormal.setColor(0x1EE85D68);
+                        pillNormal.setStroke(dp(1), 0x44F07178);
+
+                        final GradientDrawable pillFocused = new GradientDrawable();
+                        pillFocused.setShape(GradientDrawable.RECTANGLE);
+                        pillFocused.setCornerRadius(dp(8));
+                        pillFocused.setColor(0xFFE85D68);
+
+                        discBtn.setBackground(pillNormal);
+                        discBtn.setTextColor(0xFFF28B92);
+                        row.addView(discBtn);
+
+                        row.setOnFocusChangeListener((v, hasFocus) -> {
+                            row.setBackground(hasFocus ? rowFocusedBg : rowNormalBg);
+                            nameTv.setTextColor(hasFocus ? Color.BLACK : 0xF0FFFFFF);
+                            dotBg.setColor(hasFocus ? 0xFF1F9D55 : 0xFF5CE08C);
+                            discBtn.setBackground(hasFocus ? pillFocused : pillNormal);
+                            discBtn.setTextColor(hasFocus ? Color.WHITE : 0xFFF28B92);
+                        });
+                        row.setOnClickListener(v -> disconnectBluetoothDevice(entry));
+
+                        if (firstDisconnectRow == null) {
+                            firstDisconnectRow = row;
+                        }
                     } else {
-                        stTv.setText(str("bt_saved"));
-                        stTv.setTextColor(0x66FFFFFF);
+                        row.setPadding(dp(10), dp(6), dp(10), dp(6));
+
+                        TextView stTv = new TextView(MainActivity.this);
+                        if (entry.connected && entry.batteryPct >= 0) {
+                            stTv.setText(entry.batteryPct + "%");
+                            stTv.setTextColor(0xB8FFFFFF);
+                        } else if (entry.connected) {
+                            stTv.setText(str("bt_connected"));
+                            stTv.setTextColor(0xFF6EE798);
+                        } else {
+                            stTv.setText(str("bt_saved"));
+                            stTv.setTextColor(0x66FFFFFF);
+                        }
+                        stTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                        stTv.setTypeface(SANS_MEDIUM);
+                        stTv.setSingleLine(true);
+                        row.addView(stTv);
                     }
-                    stTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-                    stTv.setTypeface(SANS_MEDIUM);
-                    stTv.setSingleLine(true);
-                    row.addView(stTv);
 
                     btDevicesContainer.addView(row, rLp);
+                }
+
+                btDevicesScroll.setFocusable(firstDisconnectRow == null);
+                if (activeDropdown == DROPDOWN_BT) {
+                    if (firstDisconnectRow != null && !btUserNavigated) {
+                        firstDisconnectRow.requestFocus();
+                    } else if (getCurrentFocus() == null && btActionBtn != null) {
+                        btActionBtn.requestFocus();
+                    }
                 }
             });
         });
@@ -2609,6 +2929,7 @@ public class MainActivity extends Activity {
         final LinearLayout panel;
         final View focusTarget;
         if (target == DROPDOWN_BT) {
+            btUserNavigated = false;
             ensureBluetoothDropdown();
             refreshBluetoothDropdownAsync();
             if (btDevicesScroll != null) btDevicesScroll.scrollTo(0, 0);
@@ -2648,8 +2969,8 @@ public class MainActivity extends Activity {
             dropdownScrim.setVisibility(View.VISIBLE);
             dropdownScrim.animate()
                 .alpha(1f)
-                .setDuration(160)
-                .setInterpolator(TEXT_INTERPOLATOR)
+                .setDuration(OnyxPrefs.animDuration(210))
+                .setInterpolator(ENTER_INTERPOLATOR)
                 .start();
         }
 
@@ -2660,8 +2981,8 @@ public class MainActivity extends Activity {
         panel.animate()
             .alpha(1f)
             .translationY(0f)
-            .setDuration(160)
-            .setInterpolator(TEXT_INTERPOLATOR)
+            .setDuration(OnyxPrefs.animDuration(210))
+            .setInterpolator(ENTER_INTERPOLATOR)
             .start();
         if (focusTarget != null) {
             focusTarget.requestFocus();
@@ -2685,9 +3006,9 @@ public class MainActivity extends Activity {
             panel.animate().cancel();
             panel.animate()
                 .alpha(0f)
-                .translationY(-dp(6))
-                .setDuration(130)
-                .setInterpolator(TEXT_INTERPOLATOR)
+                .translationY(-dp(8))
+                .setDuration(OnyxPrefs.animDuration(180))
+                .setInterpolator(EXIT_INTERPOLATOR)
                 .withEndAction(() -> {
                     if (activeDropdown != prev) {
                         panel.setVisibility(View.GONE);
@@ -2699,8 +3020,8 @@ public class MainActivity extends Activity {
             dropdownScrim.animate().cancel();
             dropdownScrim.animate()
                 .alpha(0f)
-                .setDuration(130)
-                .setInterpolator(TEXT_INTERPOLATOR)
+                .setDuration(OnyxPrefs.animDuration(180))
+                .setInterpolator(EXIT_INTERPOLATOR)
                 .withEndAction(() -> {
                     if (activeDropdown == DROPDOWN_NONE && dropdownScrim != null) {
                         dropdownScrim.setVisibility(View.GONE);
@@ -3154,14 +3475,15 @@ public class MainActivity extends Activity {
                 }
             }
 
-            List<String> newPkgOrder = new ArrayList<>(visibleApps.size());
+            List<String> newPkgSignatures = new ArrayList<>(visibleApps.size());
             for (ResolveInfo ri : visibleApps) {
-                newPkgOrder.add(ri.activityInfo.packageName);
+                String actName = ri.activityInfo != null && ri.activityInfo.name != null ? ri.activityInfo.name : "";
+                newPkgSignatures.add(ri.activityInfo.packageName + "/" + actName);
             }
 
-            // Fast path: if the visible app list hasn't changed, skip rebuilding the dock
+            // Fast path: if visible apps and their active icon aliases haven't changed, skip rebuilding dock
             synchronized (lastLoadedPackages) {
-                if (!lastLoadedPackages.isEmpty() && lastLoadedPackages.equals(newPkgOrder)) {
+                if (!lastLoadedPackages.isEmpty() && lastLoadedPackages.equals(newPkgSignatures)) {
                     handler.post(this::refreshRunningDotsAsync);
                     return;
                 }
@@ -3183,7 +3505,7 @@ public class MainActivity extends Activity {
                 if (isActivityDestroyed) return;
                 synchronized (lastLoadedPackages) {
                     lastLoadedPackages.clear();
-                    lastLoadedPackages.addAll(newPkgOrder);
+                    lastLoadedPackages.addAll(newPkgSignatures);
                 }
                 populateDock(entries);
             });
@@ -3191,13 +3513,34 @@ public class MainActivity extends Activity {
     }
 
     private Drawable loadCachedAppIcon(PackageManager pm, ResolveInfo ri, String pkg, int maxPx) {
+        String actName = ri.activityInfo != null && ri.activityInfo.name != null ? ri.activityInfo.name : "";
+        String cacheKey = pkg + "/" + actName;
         synchronized (appIconCache) {
-            Drawable cached = appIconCache.get(pkg);
+            Drawable cached = appIconCache.get(cacheKey);
             if (cached != null) return cached;
         }
         try {
             Drawable raw = ri.loadIcon(pm);
             if (raw == null) return null;
+
+            // For Moonfin, strip the opaque AdaptiveIconDrawable background square so whichever
+            // built-in icon theme the user selects (Classic, Aurora, Ember, Neon, Gilded, etc.)
+            // floats borderlessly on OnyxTV's smoked-glass tile.
+            if ("org.moonfin.androidtv".equals(pkg) && raw instanceof AdaptiveIconDrawable) {
+                Drawable fg = ((AdaptiveIconDrawable) raw).getForeground();
+                if (fg != null) {
+                    Bitmap trimmed = renderTrimmedForegroundBitmap(fg, Math.max(96, maxPx));
+                    if (trimmed != null) {
+                        Drawable fgRes = new BitmapDrawable(getResources(), trimmed);
+                        synchronized (appIconCache) {
+                            appIconCache.put(cacheKey, fgRes);
+                        }
+                        return fgRes;
+                    }
+                }
+                return null; // falls back to crisp borderless MoonfinGlyphView
+            }
+
             Drawable result = raw;
             int iw = raw.getIntrinsicWidth();
             int ih = raw.getIntrinsicHeight();
@@ -3211,12 +3554,75 @@ public class MainActivity extends Activity {
                 result = new BitmapDrawable(getResources(), bmp);
             }
             synchronized (appIconCache) {
-                appIconCache.put(pkg, result);
+                appIconCache.put(cacheKey, result);
             }
             return result;
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    private Bitmap renderTrimmedForegroundBitmap(Drawable fg, int targetPx) {
+        final int sample = 256;
+        Bitmap rawBmp = Bitmap.createBitmap(sample, sample, Bitmap.Config.ARGB_8888);
+        Canvas rc = new Canvas(rawBmp);
+        fg.setBounds(0, 0, sample, sample);
+        fg.draw(rc);
+
+        int[] pixels = new int[sample * sample];
+        rawBmp.getPixels(pixels, 0, sample, 0, 0, sample, sample);
+
+        int minX = sample, minY = sample, maxX = -1, maxY = -1;
+        for (int y = 0; y < sample; y++) {
+            int rowOff = y * sample;
+            for (int x = 0; x < sample; x++) {
+                int alpha = (pixels[rowOff + x] >>> 24) & 0xFF;
+                if (alpha > 12) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY) {
+            rawBmp.recycle();
+            return null;
+        }
+
+        int bw = maxX - minX + 1;
+        int bh = maxY - minY + 1;
+        int side = Math.max(bw, bh);
+        int pad = Math.max(2, Math.round(side * 0.05f));
+        int cropSide = side + pad * 2;
+        int cx = (minX + maxX) / 2;
+        int cy = (minY + maxY) / 2;
+
+        Rect src = new Rect(
+            Math.max(0, cx - cropSide / 2),
+            Math.max(0, cy - cropSide / 2),
+            Math.min(sample, cx - cropSide / 2 + cropSide),
+            Math.min(sample, cy - cropSide / 2 + cropSide)
+        );
+
+        int outSize = Math.max(1, Math.round(targetPx * 1.10f));
+        Bitmap out = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888);
+        Canvas oc = new Canvas(out);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        float scale = outSize / (float) cropSide;
+        float dstW = src.width() * scale;
+        float dstH = src.height() * scale;
+        float dstL = (outSize - dstW) * 0.5f;
+        float dstT = (outSize - dstH) * 0.5f;
+        Rect dst = new Rect(
+            Math.round(dstL),
+            Math.round(dstT),
+            Math.round(dstL + dstW),
+            Math.round(dstT + dstH)
+        );
+        oc.drawBitmap(rawBmp, src, dst, p);
+        rawBmp.recycle();
+        return out;
     }
 
     private void populateDock(List<AppEntry> entries) {
@@ -3239,6 +3645,10 @@ public class MainActivity extends Activity {
         }
 
         stopRearrangeWiggleAnimator();
+        if (dockScrollAnim != null) {
+            dockScrollAnim.cancel();
+            dockScrollAnim = null;
+        }
         dockHost.removeAllViews();
         appCards.clear();
         dockRowView = null;
@@ -3295,7 +3705,17 @@ public class MainActivity extends Activity {
         int rowPadH = scrollable ? dp(PAGE_PAD_H_DP) : 0;
         dockRow.setPadding(rowPadH, dp(20), rowPadH, dp(8));
 
-        final HorizontalScrollView carouselScroll = scrollable ? new HorizontalScrollView(this) : null;
+        final HorizontalScrollView carouselScroll = scrollable ? new HorizontalScrollView(this) {
+            @Override
+            public boolean requestChildRectangleOnScreen(View child, android.graphics.Rect rectangle, boolean immediate) {
+                return false;
+            }
+
+            @Override
+            protected int computeScrollDeltaToGetChildRectOnScreen(android.graphics.Rect rect) {
+                return 0;
+            }
+        } : null;
         if (carouselScroll != null) {
             carouselScroll.setHorizontalScrollBarEnabled(false);
             // Full-bleed crisp horizontal scroll without saveLayer fading edges or dark edge overlays
@@ -3345,8 +3765,7 @@ public class MainActivity extends Activity {
                         }
                     }
                     if (carouselScroll != null && carouselScroll.getWidth() > 0) {
-                        int targetX = card.getLeft() - (carouselScroll.getWidth() - card.getWidth()) / 2;
-                        carouselScroll.smoothScrollTo(Math.max(0, targetX), 0);
+                        smoothCenterCarousel(carouselScroll, card);
                     }
                 }
             });
@@ -3500,15 +3919,35 @@ public class MainActivity extends Activity {
 
         heroTextGroup.animate().cancel();
         heroTextGroup.setAlpha(0f);
-        heroTextGroup.setTranslationY(dp(8));
+        heroTextGroup.setTranslationY(dp(6));
         spotlightTitle.setText(title);
         spotlightSubtitle.setText(subtitle);
         heroTextGroup.animate()
             .alpha(1f)
             .translationY(0f)
-            .setDuration(200)
-            .setInterpolator(TEXT_INTERPOLATOR)
+            .setDuration(OnyxPrefs.animDuration(210))
+            .setInterpolator(ENTER_INTERPOLATOR)
             .start();
+    }
+
+    private void smoothCenterCarousel(HorizontalScrollView scrollView, View card) {
+        int maxScroll = Math.max(0, scrollView.getChildAt(0).getWidth() - scrollView.getWidth());
+        int targetX = Math.max(0, Math.min(maxScroll, card.getLeft() - (scrollView.getWidth() - card.getWidth()) / 2));
+        if (dockScrollAnim != null) {
+            dockScrollAnim.cancel();
+            dockScrollAnim = null;
+        }
+        int curX = scrollView.getScrollX();
+        if (Math.abs(targetX - curX) <= 1) return;
+        long dur = OnyxPrefs.animDuration(240);
+        if (dur <= 0) {
+            scrollView.scrollTo(targetX, 0);
+            return;
+        }
+        dockScrollAnim = ObjectAnimator.ofInt(scrollView, "scrollX", curX, targetX);
+        dockScrollAnim.setDuration(dur);
+        dockScrollAnim.setInterpolator(ENTER_INTERPOLATOR);
+        dockScrollAnim.start();
     }
 
     private void launchPackage(String pkg) {
@@ -3684,14 +4123,14 @@ public class MainActivity extends Activity {
         appMenuPanel.setScaleY(0.95f);
         appMenuOverlay.animate()
             .alpha(1f)
-            .setDuration(150)
-            .setInterpolator(TEXT_INTERPOLATOR)
+            .setDuration(OnyxPrefs.animDuration(200))
+            .setInterpolator(ENTER_INTERPOLATOR)
             .start();
         appMenuPanel.animate()
             .scaleX(1f)
             .scaleY(1f)
-            .setDuration(150)
-            .setInterpolator(TEXT_INTERPOLATOR)
+            .setDuration(OnyxPrefs.animDuration(200))
+            .setInterpolator(ENTER_INTERPOLATOR)
             .start();
 
         if (firstBtn != null) {
@@ -3749,15 +4188,15 @@ public class MainActivity extends Activity {
             appMenuOverlay.animate().cancel();
             appMenuPanel.animate().cancel();
             appMenuPanel.animate()
-                .scaleX(0.96f)
-                .scaleY(0.96f)
-                .setDuration(120)
-                .setInterpolator(TEXT_INTERPOLATOR)
+                .scaleX(0.95f)
+                .scaleY(0.95f)
+                .setDuration(OnyxPrefs.animDuration(170))
+                .setInterpolator(EXIT_INTERPOLATOR)
                 .start();
             appMenuOverlay.animate()
                 .alpha(0f)
-                .setDuration(120)
-                .setInterpolator(TEXT_INTERPOLATOR)
+                .setDuration(OnyxPrefs.animDuration(170))
+                .setInterpolator(EXIT_INTERPOLATOR)
                 .withEndAction(() -> {
                     if (!appMenuVisible && appMenuOverlay != null) {
                         appMenuOverlay.setVisibility(View.GONE);
@@ -3785,7 +4224,8 @@ public class MainActivity extends Activity {
             card.setWiggleLayerEnabled(card != grabbedCard);
         }
         rearrangeWiggleAnim = ValueAnimator.ofFloat(0f, (float) (Math.PI * 2.0));
-        rearrangeWiggleAnim.setDuration(520);
+        long wiggleDur = OnyxPrefs.animDuration(520);
+        rearrangeWiggleAnim.setDuration(wiggleDur > 0 ? wiggleDur : 520L);
         rearrangeWiggleAnim.setRepeatCount(ValueAnimator.INFINITE);
         rearrangeWiggleAnim.setInterpolator(new LinearInterpolator());
         rearrangeWiggleAnim.addUpdateListener(anim -> {
@@ -3899,18 +4339,15 @@ public class MainActivity extends Activity {
             displaced.setTranslationX(delta > 0 ? stepPx : -stepPx);
             displaced.animate()
                 .translationX(0f)
-                .setDuration(150)
-                .setInterpolator(TEXT_INTERPOLATOR)
+                .setDuration(OnyxPrefs.animDuration(190))
+                .setInterpolator(ENTER_INTERPOLATOR)
                 .start();
         }
 
         grabbedCard.requestFocus();
         if (dockScrollView != null && dockScrollView.getWidth() > 0) {
             final AppCardView cardToCenter = grabbedCard;
-            dockScrollView.post(() -> {
-                int targetX = cardToCenter.getLeft() - (dockScrollView.getWidth() - cardToCenter.getWidth()) / 2;
-                dockScrollView.smoothScrollTo(Math.max(0, targetX), 0);
-            });
+            dockScrollView.post(() -> smoothCenterCarousel(dockScrollView, cardToCenter));
         }
 
         // Persist custom order immediately
@@ -3921,7 +4358,6 @@ public class MainActivity extends Activity {
         OnyxPrefs.setCustomOrder(this, newOrder);
         synchronized (lastLoadedPackages) {
             lastLoadedPackages.clear();
-            lastLoadedPackages.addAll(newOrder);
         }
     }
 

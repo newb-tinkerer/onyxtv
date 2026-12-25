@@ -68,10 +68,11 @@ done
 echo "==> Tuning persistent OS memory, animation & screensaver settings..."
 run_adb shell settings put global cached_apps_freezer enabled
 run_adb shell settings put global activity_manager_constants max_cached_processes=4
-run_adb shell settings put global window_animation_scale 0.25
-run_adb shell settings put global transition_animation_scale 0.25
-run_adb shell settings put global animator_duration_scale 0.5
+run_adb shell settings put global window_animation_scale 0.75
+run_adb shell settings put global transition_animation_scale 0.75
+run_adb shell settings put global animator_duration_scale 1.0
 run_adb shell settings put secure screensaver_enabled 0
+run_adb shell pm grant "$PKG" android.permission.WRITE_SECURE_SETTINGS || true
 
 echo "==> Setting OnyxTV as default Home, Assistant shortcut & enabling RemoteButtonService..."
 run_adb shell cmd package set-home-activity "$PKG/.MainActivity"

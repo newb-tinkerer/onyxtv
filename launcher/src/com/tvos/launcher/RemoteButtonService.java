@@ -28,8 +28,9 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
-import android.view.animation.DecelerateInterpolator;
+import android.view.animation.Interpolator;
 import android.view.animation.LinearInterpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -58,6 +59,10 @@ public class RemoteButtonService extends AccessibilityService {
         void onComplete(int stoppedCount, long freedMb);
     }
 
+    public interface BtDisconnectCallback {
+        void onComplete(boolean success);
+    }
+
     public interface KeyCaptureListener {
         void onKeyCaptured(int keyCode);
         void onCaptureCancelled();
@@ -82,6 +87,14 @@ public class RemoteButtonService extends AccessibilityService {
     private static final int STATE_PREPARING = 1;
     private static final int STATE_WAIT_APP_INFO = 2;
     private static final int STATE_WAIT_CONFIRM = 3;
+    private static final int STATE_OPEN_BT_SETTINGS = 4;
+    private static final int STATE_BT_DISCONNECT_FIND_MENU = 5;
+    private static final int STATE_BT_DISCONNECT_FIND_DEVICE = 6;
+    private static final int STATE_BT_DISCONNECT_CLICK_ACTION = 7;
+    private static final int STATE_BT_DISCONNECT_CONFIRM = 8;
+
+    private static final Interpolator OVERLAY_ENTER_INTERP = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
+    private static final Interpolator OVERLAY_EXIT_INTERP = new PathInterpolator(0.4f, 0f, 0.2f, 1f);
 
     private static volatile RemoteButtonService instance;
 
@@ -96,16 +109,22 @@ public class RemoteButtonService extends AccessibilityService {
     private final AtomicBoolean inspectionInFlight = new AtomicBoolean(false);
     private final Queue<AppTarget> forceStopQueue = new ArrayDeque<>();
     private ResetCallback resetCallback;
+    private BtDisconnectCallback btDisconnectCallback;
     private volatile int state = STATE_IDLE;
     private int stoppedCount = 0;
     private volatile AppTarget currentTarget = null;
     private volatile boolean singleAppMode = false;
     private volatile String singleAppLabel = null;
+    private volatile String btTargetDeviceName = null;
+    private volatile int btScrollAttempts = 0;
     private long availMemBefore = 0L;
     private volatile long lastActionTimeMs = 0L;
     private volatile String cachedLabelsLocale = null;
     private volatile String[] cachedForceStopLabels = null;
     private volatile String[] cachedOkLabels = null;
+    private volatile String[] cachedYesLabels = null;
+    private volatile String[] cachedRemotesLabels = null;
+    private volatile String[] cachedDisconnectLabels = null;
 
     // Pure Onyx fullscreen overlay shown while Force Stop runs underneath
     private WindowManager windowManager;
@@ -126,9 +145,36 @@ public class RemoteButtonService extends AccessibilityService {
     private final Runnable stepTimeout = new Runnable() {
         @Override
         public void run() {
-            if (state == STATE_WAIT_APP_INFO || state == STATE_WAIT_CONFIRM) {
-                Log.w(TAG, "Force-stop step timed out in state=" + state + ", advancing queue");
+            int cur = state;
+            if (cur == STATE_WAIT_APP_INFO || cur == STATE_WAIT_CONFIRM) {
+                Log.w(TAG, "Force-stop step timed out in state=" + cur + ", advancing queue");
                 advanceQueue();
+            } else if (cur == STATE_OPEN_BT_SETTINGS) {
+                Log.w(TAG, "Open Remotes & Accessories timed out");
+                handler.removeCallbacks(btPollRunnable);
+                state = STATE_IDLE;
+            } else if (cur == STATE_BT_DISCONNECT_CONFIRM) {
+                // On some Android TV builds, clicking Disconnect disconnects immediately without a confirmation dialog
+                finishBtDisconnectFlow(true);
+            } else if (cur == STATE_BT_DISCONNECT_FIND_MENU
+                    || cur == STATE_BT_DISCONNECT_FIND_DEVICE
+                    || cur == STATE_BT_DISCONNECT_CLICK_ACTION) {
+                Log.w(TAG, "Bluetooth disconnect step timed out in state=" + cur);
+                finishBtDisconnectFlow(false);
+            }
+        }
+    };
+
+    private final Runnable btPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            int cur = state;
+            if (cur == STATE_OPEN_BT_SETTINGS
+                    || cur == STATE_BT_DISCONNECT_FIND_MENU
+                    || cur == STATE_BT_DISCONNECT_FIND_DEVICE
+                    || cur == STATE_BT_DISCONNECT_CLICK_ACTION
+                    || cur == STATE_BT_DISCONNECT_CONFIRM) {
+                inspectBtSettingsWindow(cur);
             }
         }
     };
@@ -183,6 +229,24 @@ public class RemoteButtonService extends AccessibilityService {
         return true;
     }
 
+    public static boolean triggerOpenRemotesAndAccessories() {
+        RemoteButtonService svc = instance;
+        if (svc == null) {
+            return false;
+        }
+        svc.startOpenRemotesAndAccessories();
+        return true;
+    }
+
+    public static boolean triggerBluetoothDisconnect(String deviceName, BtDisconnectCallback callback) {
+        RemoteButtonService svc = instance;
+        if (svc == null || deviceName == null || deviceName.isEmpty()) {
+            return false;
+        }
+        svc.startBluetoothDisconnect(deviceName, callback);
+        return true;
+    }
+
     public static boolean returnToHome() {
         RemoteButtonService svc = instance;
         if (svc == null) return false;
@@ -231,10 +295,145 @@ public class RemoteButtonService extends AccessibilityService {
 
     private void cancelAll() {
         handler.removeCallbacks(stepTimeout);
+        handler.removeCallbacks(btPollRunnable);
         forceStopQueue.clear();
         resetCallback = null;
+        btDisconnectCallback = null;
+        btTargetDeviceName = null;
         state = STATE_IDLE;
         removeOverlayImmediate();
+    }
+
+    private void startOpenRemotesAndAccessories() {
+        handler.post(() -> {
+            if (state != STATE_IDLE) {
+                return;
+            }
+            state = STATE_OPEN_BT_SETTINGS;
+            btScrollAttempts = 0;
+            lastActionTimeMs = 0L;
+            handler.removeCallbacks(stepTimeout);
+            handler.removeCallbacks(btPollRunnable);
+            handler.postDelayed(stepTimeout, 4000);
+
+            bgExecutor.execute(() -> {
+                ensureLocalizedLabels();
+                try {
+                    Intent settings = new Intent(Settings.ACTION_SETTINGS);
+                    settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                    startActivity(settings);
+                    handler.postDelayed(btPollRunnable, 320);
+                } catch (Exception e) {
+                    Log.e(TAG, "Failed opening Settings for Remotes & Accessories", e);
+                    handler.post(() -> {
+                        handler.removeCallbacks(stepTimeout);
+                        state = STATE_IDLE;
+                    });
+                }
+            });
+        });
+    }
+
+    private void startBluetoothDisconnect(String deviceName, BtDisconnectCallback callback) {
+        handler.post(() -> {
+            if (state != STATE_IDLE) {
+                if (callback != null) callback.onComplete(false);
+                return;
+            }
+            state = STATE_PREPARING;
+            btTargetDeviceName = deviceName;
+            btDisconnectCallback = callback;
+            btScrollAttempts = 0;
+            lastActionTimeMs = 0L;
+            handler.removeCallbacks(stepTimeout);
+            handler.removeCallbacks(btPollRunnable);
+
+            String lang = OnyxPrefs.getLanguage(this);
+            showOverlay(
+                OnyxStrings.get(lang, "bt_disconnecting"),
+                null,
+                () -> bgExecutor.execute(() -> {
+                    ensureLocalizedLabels();
+                    boolean openedSliceDirect = tryOpenRemotesSliceDirect();
+                    if (openedSliceDirect) {
+                        state = STATE_BT_DISCONNECT_FIND_DEVICE;
+                    } else {
+                        state = STATE_BT_DISCONNECT_FIND_MENU;
+                        try {
+                            Intent settings = new Intent(Settings.ACTION_SETTINGS);
+                            settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                                | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                            startActivity(settings);
+                        } catch (Exception e) {
+                            Log.e(TAG, "Failed opening Settings for Bluetooth disconnect", e);
+                            handler.post(() -> finishBtDisconnectFlow(false));
+                            return;
+                        }
+                    }
+                    handler.post(() -> {
+                        handler.removeCallbacks(stepTimeout);
+                        handler.postDelayed(stepTimeout, 5000);
+                        handler.postDelayed(btPollRunnable, 340);
+                    });
+                })
+            );
+        });
+    }
+
+    private boolean tryOpenRemotesSliceDirect() {
+        String sliceUri = null;
+        PackageManager pm = getPackageManager();
+        if (pm.resolveContentProvider("com.android.tv.settings.accessories.sliceprovider", 0) != null) {
+            sliceUri = "content://com.android.tv.settings.accessories.sliceprovider/general";
+        } else if (pm.resolveContentProvider("com.google.android.tv.btservices.settings.sliceprovider", 0) != null) {
+            sliceUri = "content://com.google.android.tv.btservices.settings.sliceprovider/general";
+        }
+        if (sliceUri == null) return false;
+        try {
+            Intent slice = new Intent("android.settings.SLICE_SETTINGS");
+            slice.putExtra("slice_uri", sliceUri);
+            slice.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            startActivity(slice);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void finishBtDisconnectFlow(boolean success) {
+        handler.removeCallbacks(stepTimeout);
+        handler.removeCallbacks(btPollRunnable);
+        state = STATE_IDLE;
+
+        final String targetName = btTargetDeviceName;
+        final BtDisconnectCallback cb = btDisconnectCallback;
+        btTargetDeviceName = null;
+        btDisconnectCallback = null;
+
+        bgExecutor.execute(() -> {
+            try {
+                Intent home = new Intent(this, MainActivity.class);
+                home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                startActivity(home);
+            } catch (Exception ignored) {}
+        });
+
+        handler.postDelayed(() -> fadeOutAndRemoveOverlay(() -> {
+            if (targetName != null) {
+                String lang = OnyxPrefs.getLanguage(RemoteButtonService.this);
+                String msg = OnyxStrings.fmt(lang, success ? "bt_disconnected" : "bt_disconnect_failed", targetName);
+                Toast.makeText(RemoteButtonService.this, msg, Toast.LENGTH_SHORT).show();
+            }
+            if (cb != null) {
+                cb.onComplete(success);
+            }
+        }), 520);
     }
 
     private void startSingleAppForceStop(String pkg, String label, ResetCallback callback) {
@@ -295,7 +494,7 @@ public class RemoteButtonService extends AccessibilityService {
             String lang = OnyxPrefs.getLanguage(this);
             showOverlay(
                 OnyxStrings.get(lang, "ov_title"),
-                OnyxStrings.get(lang, "ov_clearing"),
+                null,
                 () -> {
                 bgExecutor.execute(() -> {
                     ensureLocalizedLabels();
@@ -396,8 +595,10 @@ public class RemoteButtonService extends AccessibilityService {
         state = STATE_WAIT_APP_INFO;
         currentTarget = next;
         lastActionTimeMs = 0L;
-        String lang = OnyxPrefs.getLanguage(this);
-        updateOverlayStatus(OnyxStrings.fmt(lang, "ov_stopping", next.label));
+        if (singleAppMode) {
+            String lang = OnyxPrefs.getLanguage(this);
+            updateOverlayStatus(OnyxStrings.fmt(lang, "ov_stopping", next.label));
+        }
 
         handler.postDelayed(stepTimeout, 2400);
         bgExecutor.execute(() -> {
@@ -478,7 +679,7 @@ public class RemoteButtonService extends AccessibilityService {
                     }
                 }));
             });
-        }, 560);
+        }, 620);
     }
 
     // --- PURE ONYX ACCESSIBILITY OVERLAY (zero-FBO 60fps fade & hardware-cached spinner) ---
@@ -491,6 +692,7 @@ public class RemoteButtonService extends AccessibilityService {
             return;
         }
         removeOverlayImmediate();
+        OnyxPrefs.refreshAnimScale(this);
 
         // hasOverlappingRendering() = false avoids allocating a 1080p offscreen FBO on Mali-G31
         // during both fade-in and fade-out, keeping fades locked at 60fps.
@@ -511,8 +713,8 @@ public class RemoteButtonService extends AccessibilityService {
         };
         center.setOrientation(LinearLayout.VERTICAL);
         center.setGravity(Gravity.CENTER);
-        center.setScaleX(0.96f);
-        center.setScaleY(0.96f);
+        center.setScaleX(0.95f);
+        center.setScaleY(0.95f);
         FrameLayout.LayoutParams centerLp = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
@@ -525,8 +727,9 @@ public class RemoteButtonService extends AccessibilityService {
         spinLp.bottomMargin = dp(20);
         center.addView(spinner, spinLp);
 
+        long spinDur = OnyxPrefs.animDuration(1200L);
         spinnerAnim = ObjectAnimator.ofFloat(spinner, "rotation", 0f, 360f);
-        spinnerAnim.setDuration(1300);
+        spinnerAnim.setDuration(spinDur > 0 ? spinDur : 1200L);
         spinnerAnim.setRepeatCount(ValueAnimator.INFINITE);
         spinnerAnim.setInterpolator(new LinearInterpolator());
         spinnerAnim.start();
@@ -540,20 +743,24 @@ public class RemoteButtonService extends AccessibilityService {
         title.setGravity(Gravity.CENTER);
         center.addView(title);
 
-        overlayStatusView = new TextView(this);
-        overlayStatusView.setText(initialStatus);
-        overlayStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        overlayStatusView.setTypeface(SANS_REGULAR);
-        overlayStatusView.setTextColor(0x8AFFFFFF);
-        overlayStatusView.setLetterSpacing(0.02f);
-        overlayStatusView.setGravity(Gravity.CENTER);
-        overlayStatusView.setSingleLine(true);
-        // Fixed width prevents setText() status updates from triggering full-overlay relayouts
-        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
-            dp(420), ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        stLp.topMargin = dp(6);
-        center.addView(overlayStatusView, stLp);
+        if (initialStatus != null && !initialStatus.isEmpty()) {
+            overlayStatusView = new TextView(this);
+            overlayStatusView.setText(initialStatus);
+            overlayStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            overlayStatusView.setTypeface(SANS_REGULAR);
+            overlayStatusView.setTextColor(0x8AFFFFFF);
+            overlayStatusView.setLetterSpacing(0.02f);
+            overlayStatusView.setGravity(Gravity.CENTER);
+            overlayStatusView.setSingleLine(true);
+            // Fixed width prevents setText() status updates from triggering full-overlay relayouts
+            LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                dp(420), ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            stLp.topMargin = dp(6);
+            center.addView(overlayStatusView, stLp);
+        } else {
+            overlayStatusView = null;
+        }
 
         overlayCenter = center;
         overlayRoot.addView(center, centerLp);
@@ -572,21 +779,25 @@ public class RemoteButtonService extends AccessibilityService {
 
         try {
             windowManager.addView(overlayRoot, lp);
-            DecelerateInterpolator interp = new DecelerateInterpolator(1.6f);
-            center.animate()
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(220)
-                .setInterpolator(interp)
-                .start();
-            overlayRoot.animate()
-                .alpha(1f)
-                .setDuration(220)
-                .setInterpolator(interp)
-                .withEndAction(() -> {
-                    if (onVisible != null) onVisible.run();
-                })
-                .start();
+            final FrameLayout rootRef = overlayRoot;
+            final long enterDur = OnyxPrefs.animDuration(280L);
+            rootRef.postOnAnimation(() -> {
+                if (overlayRoot != rootRef) return;
+                center.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(enterDur)
+                    .setInterpolator(OVERLAY_ENTER_INTERP)
+                    .start();
+                rootRef.animate()
+                    .alpha(1f)
+                    .setDuration(enterDur)
+                    .setInterpolator(OVERLAY_ENTER_INTERP)
+                    .withEndAction(() -> {
+                        if (onVisible != null) onVisible.run();
+                    })
+                    .start();
+            });
         } catch (Exception e) {
             Log.e(TAG, "Unable to attach accessibility overlay", e);
             overlayRoot = null;
@@ -603,45 +814,50 @@ public class RemoteButtonService extends AccessibilityService {
     private void fadeOutAndRemoveOverlay(Runnable onDone) {
         final FrameLayout rootToRemove = overlayRoot;
         final LinearLayout centerToFade = overlayCenter;
+        final ObjectAnimator spinToStop = spinnerAnim;
         if (rootToRemove == null) {
+            if (spinToStop != null) spinToStop.cancel();
             if (onDone != null) onDone.run();
             return;
         }
         overlayRoot = null;
         overlayCenter = null;
         overlayStatusView = null;
+        spinnerAnim = null;
 
-        // Stop spinner before fade starts so both animations run 100% on RenderThread
-        // without any mid-fade UI thread callback hitch.
-        if (spinnerAnim != null) {
-            spinnerAnim.cancel();
-            spinnerAnim = null;
-        }
+        OnyxPrefs.refreshAnimScale(this);
+        final long exitDur = OnyxPrefs.animDuration(280L);
 
-        DecelerateInterpolator interp = new DecelerateInterpolator(1.8f);
-        if (centerToFade != null) {
-            centerToFade.animate()
+        // Mirror enter animation smoothly on VSync: keep spinner rotating until removed,
+        // single root alpha fade (no double-alpha cliff) + gentle scale-back.
+        rootToRemove.postOnAnimation(() -> {
+            if (centerToFade != null) {
+                centerToFade.animate().cancel();
+                centerToFade.animate()
+                    .scaleX(0.95f)
+                    .scaleY(0.95f)
+                    .setDuration(exitDur)
+                    .setInterpolator(OVERLAY_EXIT_INTERP)
+                    .start();
+            }
+            rootToRemove.animate().cancel();
+            rootToRemove.animate()
                 .alpha(0f)
-                .scaleX(0.95f)
-                .scaleY(0.95f)
-                .setDuration(240)
-                .setInterpolator(interp)
-                .start();
-        }
-        rootToRemove.animate()
-            .alpha(0f)
-            .setStartDelay(40)
-            .setDuration(380)
-            .setInterpolator(interp)
-            .withEndAction(() -> {
-                try {
-                    if (windowManager != null) {
-                        windowManager.removeView(rootToRemove);
+                .setDuration(exitDur)
+                .setInterpolator(OVERLAY_EXIT_INTERP)
+                .withEndAction(() -> {
+                    if (spinToStop != null) {
+                        spinToStop.cancel();
                     }
-                } catch (Exception ignored) {}
-                if (onDone != null) onDone.run();
-            })
-            .start();
+                    try {
+                        if (windowManager != null) {
+                            windowManager.removeView(rootToRemove);
+                        }
+                    } catch (Exception ignored) {}
+                    if (onDone != null) onDone.run();
+                })
+                .start();
+        });
     }
 
     private void removeOverlayImmediate() {
@@ -661,13 +877,24 @@ public class RemoteButtonService extends AccessibilityService {
         }
     }
 
-    // --- ACCESSIBILITY FORCE-STOP AUTOMATION (offloaded to bgExecutor so spinner stays 60fps) ---
+    // --- ACCESSIBILITY FORCE-STOP & BLUETOOTH SETTINGS AUTOMATION ---
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         final int curState = state;
-        if ((curState != STATE_WAIT_APP_INFO && curState != STATE_WAIT_CONFIRM) || event == null) return;
+        if (curState == STATE_IDLE || curState == STATE_PREPARING || event == null) return;
         CharSequence pkgCs = event.getPackageName();
         if (pkgCs == null || !PKG_TV_SETTINGS.equals(pkgCs.toString())) return;
+
+        if (curState == STATE_OPEN_BT_SETTINGS
+                || curState == STATE_BT_DISCONNECT_FIND_MENU
+                || curState == STATE_BT_DISCONNECT_FIND_DEVICE
+                || curState == STATE_BT_DISCONNECT_CLICK_ACTION
+                || curState == STATE_BT_DISCONNECT_CONFIRM) {
+            inspectBtSettingsWindow(curState);
+            return;
+        }
+
+        if (curState != STATE_WAIT_APP_INFO && curState != STATE_WAIT_CONFIRM) return;
 
         final long now = System.currentTimeMillis();
         if (now - lastActionTimeMs < 160) return;
@@ -737,21 +964,294 @@ public class RemoteButtonService extends AccessibilityService {
         });
     }
 
+    private void inspectBtSettingsWindow(final int curState) {
+        final long now = System.currentTimeMillis();
+        if (now - lastActionTimeMs < 180) return;
+        if (!inspectionInFlight.compareAndSet(false, true)) return;
+
+        final String targetDevice = btTargetDeviceName;
+        bgExecutor.execute(() -> {
+            try {
+                if (state != curState) return;
+                AccessibilityNodeInfo root = getRootInActiveWindow();
+                if (root == null) {
+                    scheduleBtPollIfActive(curState, 220);
+                    return;
+                }
+                try {
+                    if (curState == STATE_OPEN_BT_SETTINGS || curState == STATE_BT_DISCONNECT_FIND_MENU) {
+                        AccessibilityNodeInfo remotesNode = findNonHeaderTextNode(root, getRemotesAccessoriesLabels());
+                        if (remotesNode != null) {
+                            AccessibilityNodeInfo clickable = findClickableAncestor(remotesNode);
+                            if (clickable != null && clickable.isEnabled()) {
+                                lastActionTimeMs = System.currentTimeMillis();
+                                btScrollAttempts = 0;
+                                clickable.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                                clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                recycleNodes(remotesNode, clickable);
+                                if (curState == STATE_OPEN_BT_SETTINGS) {
+                                    handler.removeCallbacks(stepTimeout);
+                                    handler.removeCallbacks(btPollRunnable);
+                                    state = STATE_IDLE;
+                                } else {
+                                    state = STATE_BT_DISCONNECT_FIND_DEVICE;
+                                    handler.removeCallbacks(stepTimeout);
+                                    handler.postDelayed(stepTimeout, 3500);
+                                    scheduleBtPollIfActive(STATE_BT_DISCONNECT_FIND_DEVICE, 260);
+                                }
+                                return;
+                            }
+                            recycleNodes(remotesNode, clickable);
+                        }
+                        // Check if already on Remotes & Accessories page
+                        if (hasDecorTitleMatching(root, getRemotesAccessoriesLabels())) {
+                            if (curState == STATE_OPEN_BT_SETTINGS) {
+                                handler.removeCallbacks(stepTimeout);
+                                handler.removeCallbacks(btPollRunnable);
+                                state = STATE_IDLE;
+                            } else {
+                                btScrollAttempts = 0;
+                                state = STATE_BT_DISCONNECT_FIND_DEVICE;
+                                scheduleBtPollIfActive(STATE_BT_DISCONNECT_FIND_DEVICE, 180);
+                            }
+                            return;
+                        }
+                        // Scroll Settings frame1 list down to reveal "Remotes & Accessories"
+                        if (btScrollAttempts < 12 && scrollSettingsPanel(root, true)) {
+                            btScrollAttempts++;
+                            lastActionTimeMs = System.currentTimeMillis();
+                            scheduleBtPollIfActive(curState, 180);
+                        } else {
+                            scheduleBtPollIfActive(curState, 220);
+                        }
+                    } else if (curState == STATE_BT_DISCONNECT_FIND_DEVICE) {
+                        if (targetDevice == null || targetDevice.isEmpty()) {
+                            handler.post(() -> finishBtDisconnectFlow(false));
+                            return;
+                        }
+                        AccessibilityNodeInfo devNode = findNonHeaderExactTextNode(root, targetDevice);
+                        if (devNode != null) {
+                            AccessibilityNodeInfo clickable = findClickableAncestor(devNode);
+                            if (clickable != null && clickable.isEnabled()) {
+                                lastActionTimeMs = System.currentTimeMillis();
+                                btScrollAttempts = 0;
+                                state = STATE_BT_DISCONNECT_CLICK_ACTION;
+                                handler.removeCallbacks(stepTimeout);
+                                handler.postDelayed(stepTimeout, 3000);
+                                clickable.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                                clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                recycleNodes(devNode, clickable);
+                                scheduleBtPollIfActive(STATE_BT_DISCONNECT_CLICK_ACTION, 260);
+                                return;
+                            }
+                            recycleNodes(devNode, clickable);
+                        }
+                        if (hasDecorTitleMatching(root, getRemotesAccessoriesLabels())
+                                && btScrollAttempts < 10
+                                && scrollRemotesPanel(root)) {
+                            btScrollAttempts++;
+                            lastActionTimeMs = System.currentTimeMillis();
+                            scheduleBtPollIfActive(curState, 180);
+                        } else {
+                            scheduleBtPollIfActive(curState, 220);
+                        }
+                    } else if (curState == STATE_BT_DISCONNECT_CLICK_ACTION) {
+                        AccessibilityNodeInfo discNode = findNonHeaderTextNode(root, getDisconnectLabels());
+                        if (discNode != null) {
+                            AccessibilityNodeInfo clickable = findClickableAncestor(discNode);
+                            if (clickable != null && clickable.isEnabled()) {
+                                lastActionTimeMs = System.currentTimeMillis();
+                                state = STATE_BT_DISCONNECT_CONFIRM;
+                                handler.removeCallbacks(stepTimeout);
+                                // Short confirm window: if Android 14 disconnects immediately without a Yes/OK dialog,
+                                // stepTimeout in STATE_BT_DISCONNECT_CONFIRM completes cleanly as success.
+                                handler.postDelayed(stepTimeout, 900);
+                                clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                recycleNodes(discNode, clickable);
+                                scheduleBtPollIfActive(STATE_BT_DISCONNECT_CONFIRM, 240);
+                                return;
+                            }
+                            recycleNodes(discNode, clickable);
+                        }
+                        scheduleBtPollIfActive(curState, 240);
+                    } else if (curState == STATE_BT_DISCONNECT_CONFIRM) {
+                        AccessibilityNodeInfo yesNode = findNonHeaderTextNode(root, getYesLabels());
+                        if (yesNode != null) {
+                            AccessibilityNodeInfo clickable = findClickableAncestor(yesNode);
+                            if (clickable != null && clickable.isEnabled()) {
+                                lastActionTimeMs = System.currentTimeMillis();
+                                state = STATE_PREPARING;
+                                handler.removeCallbacks(stepTimeout);
+                                handler.removeCallbacks(btPollRunnable);
+                                clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                recycleNodes(yesNode, clickable);
+                                handler.postDelayed(() -> finishBtDisconnectFlow(true), 320);
+                                return;
+                            }
+                            recycleNodes(yesNode, clickable);
+                        }
+                        scheduleBtPollIfActive(curState, 220);
+                    }
+                } finally {
+                    root.recycle();
+                }
+            } finally {
+                inspectionInFlight.set(false);
+            }
+        });
+    }
+
+    private void scheduleBtPollIfActive(int expectedState, long delayMs) {
+        handler.removeCallbacks(btPollRunnable);
+        if (state == expectedState) {
+            handler.postDelayed(btPollRunnable, delayMs);
+        }
+    }
+
+    private boolean hasDecorTitleMatching(AccessibilityNodeInfo root, String[] candidates) {
+        List<AccessibilityNodeInfo> titles = root.findAccessibilityNodeInfosByViewId("com.android.tv.settings:id/decor_title");
+        if (titles == null) return false;
+        boolean matched = false;
+        for (AccessibilityNodeInfo t : titles) {
+            if (t == null) continue;
+            if (!matched && t.getText() != null) {
+                String txt = t.getText().toString().trim();
+                for (String c : candidates) {
+                    if (c != null && c.equalsIgnoreCase(txt)) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            t.recycle();
+        }
+        return matched;
+    }
+
+    private boolean scrollRemotesPanel(AccessibilityNodeInfo root) {
+        String[] frameIds = {
+            "com.android.tv.settings:id/frame2",
+            "com.android.tv.settings:id/frame1"
+        };
+        for (String fid : frameIds) {
+            List<AccessibilityNodeInfo> frames = root.findAccessibilityNodeInfosByViewId(fid);
+            if (frames != null) {
+                boolean scrolled = false;
+                for (AccessibilityNodeInfo frame : frames) {
+                    if (frame == null) continue;
+                    if (!scrolled && hasDecorTitleMatching(frame, getRemotesAccessoriesLabels())) {
+                        scrolled = scrollFirstListIn(frame);
+                    }
+                    frame.recycle();
+                }
+                if (scrolled) return true;
+            }
+        }
+        return scrollFirstListIn(root);
+    }
+
+    private boolean scrollSettingsPanel(AccessibilityNodeInfo root, boolean preferFrame1) {
+        if (preferFrame1) {
+            List<AccessibilityNodeInfo> frames = root.findAccessibilityNodeInfosByViewId("com.android.tv.settings:id/frame1");
+            if (frames != null) {
+                boolean scrolled = false;
+                for (AccessibilityNodeInfo frame : frames) {
+                    if (frame == null) continue;
+                    if (!scrolled) {
+                        scrolled = scrollFirstListIn(frame);
+                    }
+                    frame.recycle();
+                }
+                if (scrolled) return true;
+            }
+        }
+        return scrollFirstListIn(root);
+    }
+
+    private boolean scrollFirstListIn(AccessibilityNodeInfo container) {
+        List<AccessibilityNodeInfo> lists = container.findAccessibilityNodeInfosByViewId("com.android.tv.settings:id/list");
+        if (lists != null) {
+            boolean scrolled = false;
+            for (AccessibilityNodeInfo list : lists) {
+                if (list == null) continue;
+                if (!scrolled && list.isScrollable()) {
+                    // On Leanback VerticalGridView, focusing the bottom visible item centers it
+                    // immediately (revealing below-the-fold items in 1 jump); fall back to scroll actions.
+                    if (btScrollAttempts == 0) {
+                        int childCount = list.getChildCount();
+                        for (int i = childCount - 1; i >= 0; i--) {
+                            AccessibilityNodeInfo child = list.getChild(i);
+                            if (child == null) continue;
+                            boolean canFocus = child.isFocusable() && !child.isFocused();
+                            if (canFocus) {
+                                scrolled = child.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                            }
+                            child.recycle();
+                            if (scrolled) break;
+                        }
+                    }
+                    if (!scrolled) {
+                        scrolled = list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+                    }
+                    if (!scrolled) {
+                        scrolled = list.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.getId());
+                    }
+                }
+                list.recycle();
+            }
+            if (scrolled) return true;
+        }
+        return false;
+    }
+
+    private AccessibilityNodeInfo findNonHeaderTextNode(AccessibilityNodeInfo root, String[] candidates) {
+        if (candidates == null) return null;
+        for (String text : candidates) {
+            if (text == null || text.isEmpty()) continue;
+            AccessibilityNodeInfo match = findNonHeaderExactTextNode(root, text);
+            if (match != null) return match;
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findNonHeaderExactTextNode(AccessibilityNodeInfo root, String exactText) {
+        List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(exactText);
+        if (matches == null) return null;
+        AccessibilityNodeInfo found = null;
+        for (AccessibilityNodeInfo node : matches) {
+            if (node == null) continue;
+            if (found == null) {
+                String rid = node.getViewIdResourceName();
+                boolean isHeader = "com.android.tv.settings:id/decor_title".equals(rid);
+                CharSequence t = node.getText();
+                if (!isHeader && t != null && exactText.equalsIgnoreCase(t.toString().trim())) {
+                    found = node;
+                    continue;
+                }
+            }
+            node.recycle();
+        }
+        return found;
+    }
+
     private void ensureLocalizedLabels() {
         String locTag = Locale.getDefault().toLanguageTag();
         if (locTag.equals(cachedLabelsLocale)
                 && cachedForceStopLabels != null
-                && cachedOkLabels != null) {
+                && cachedOkLabels != null
+                && cachedYesLabels != null
+                && cachedRemotesLabels != null
+                && cachedDisconnectLabels != null) {
             return;
         }
-        List<String> fs = new ArrayList<>();
+        android.content.res.Resources tvRes = null;
         try {
-            android.content.res.Resources res = getPackageManager().getResourcesForApplication(PKG_TV_SETTINGS);
-            int id = res.getIdentifier("device_apps_app_management_force_stop", "string", PKG_TV_SETTINGS);
-            if (id != 0) fs.add(res.getString(id));
-            int id2 = res.getIdentifier("force_stop", "string", PKG_TV_SETTINGS);
-            if (id2 != 0) fs.add(res.getString(id2));
+            tvRes = getPackageManager().getResourcesForApplication(PKG_TV_SETTINGS);
         } catch (Exception ignored) {}
+
+        List<String> fs = new ArrayList<>();
+        addTvString(tvRes, fs, "device_apps_app_management_force_stop");
+        addTvString(tvRes, fs, "force_stop");
         for (String s : OnyxStrings.FORCE_STOP_LABELS) {
             if (!fs.contains(s)) fs.add(s);
         }
@@ -765,7 +1265,48 @@ public class RemoteButtonService extends AccessibilityService {
             if (!ok.contains(s)) ok.add(s);
         }
         cachedOkLabels = ok.toArray(new String[0]);
+
+        List<String> yes = new ArrayList<>();
+        try { yes.add(getString(android.R.string.yes)); } catch (Exception ignored) {}
+        try { yes.add(getString(android.R.string.ok)); } catch (Exception ignored) {}
+        addTvString(tvRes, yes, "general_action_yes");
+        addTvString(tvRes, yes, "settings_yes");
+        addTvString(tvRes, yes, "bluetooth_disconnect_confirm");
+        for (String s : OnyxStrings.YES_LABELS) {
+            if (!yes.contains(s)) yes.add(s);
+        }
+        cachedYesLabels = yes.toArray(new String[0]);
+
+        List<String> rem = new ArrayList<>();
+        addTvString(tvRes, rem, "connected_devices_slice_pref_title");
+        addTvString(tvRes, rem, "accessories_category_title");
+        addTvString(tvRes, rem, "system_accessories");
+        for (String s : OnyxStrings.REMOTES_ACCESSORIES_LABELS) {
+            if (!rem.contains(s)) rem.add(s);
+        }
+        cachedRemotesLabels = rem.toArray(new String[0]);
+
+        List<String> disc = new ArrayList<>();
+        addTvString(tvRes, disc, "bluetooth_disconnect_action_title");
+        addTvString(tvRes, disc, "bluetooth_disconnect");
+        for (String s : OnyxStrings.BT_DISCONNECT_LABELS) {
+            if (!disc.contains(s)) disc.add(s);
+        }
+        cachedDisconnectLabels = disc.toArray(new String[0]);
         cachedLabelsLocale = locTag;
+    }
+
+    private static void addTvString(android.content.res.Resources res, List<String> out, String name) {
+        if (res == null) return;
+        try {
+            int id = res.getIdentifier(name, "string", PKG_TV_SETTINGS);
+            if (id != 0) {
+                String v = res.getString(id);
+                if (v != null && !v.trim().isEmpty() && !out.contains(v)) {
+                    out.add(v);
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     private String[] getForceStopLabels() {
@@ -776,6 +1317,21 @@ public class RemoteButtonService extends AccessibilityService {
     private String[] getOkLabels() {
         if (cachedOkLabels == null) ensureLocalizedLabels();
         return cachedOkLabels;
+    }
+
+    private String[] getYesLabels() {
+        if (cachedYesLabels == null) ensureLocalizedLabels();
+        return cachedYesLabels;
+    }
+
+    private String[] getRemotesAccessoriesLabels() {
+        if (cachedRemotesLabels == null) ensureLocalizedLabels();
+        return cachedRemotesLabels;
+    }
+
+    private String[] getDisconnectLabels() {
+        if (cachedDisconnectLabels == null) ensureLocalizedLabels();
+        return cachedDisconnectLabels;
     }
 
     private AccessibilityNodeInfo findAnyTextNode(AccessibilityNodeInfo root, String[] candidates) {

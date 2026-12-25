@@ -42,6 +42,48 @@ public final class OnyxStrings {
         "Ja"
     };
 
+    public static final String[] YES_LABELS = {
+        "Yes",
+        "OK",
+        "Da",
+        "Ja",
+        "Sí",
+        "Si",
+        "Oui",
+        "Sì",
+        "Confirm",
+        "Confirmă",
+        "Aceptar",
+        "Valider",
+        "Conferma"
+    };
+
+    public static final String[] REMOTES_ACCESSORIES_LABELS = {
+        "Remotes & Accessories",
+        "Remotes & accessories",
+        "Remotes and Accessories",
+        "Remotes and accessories",
+        "Telecomenzi și accesorii",
+        "Telecomenzi și Accesorii",
+        "Fernbedienungen & Zubehör",
+        "Fernbedienungen und Zubehör",
+        "Mandos y accesorios",
+        "Controles remotos y accesorios",
+        "Télécommandes et accessoires",
+        "Telecomandi e accessori"
+    };
+
+    public static final String[] BT_DISCONNECT_LABELS = {
+        "Disconnect",
+        "Deconectează",
+        "Deconectare",
+        "Trennen",
+        "Verbindung trennen",
+        "Desconectar",
+        "Déconnecter",
+        "Disconnetti"
+    };
+
     private static final Map<String, Map<String, String>> TABLES = new HashMap<>(2);
 
     private OnyxStrings() {}
@@ -119,7 +161,8 @@ public final class OnyxStrings {
     public static String getAppSubtitle(String lang, String pkg) {
         if (pkg == null) return get(lang, "app_default_sub");
         switch (pkg) {
-            case "org.jellyfin.androidtv": return get(lang, "sub_jellyfin");
+            case "org.jellyfin.androidtv":
+            case "org.moonfin.androidtv": return get(lang, "sub_jellyfin");
             case "com.google.android.youtube.tv": return get(lang, "sub_youtube");
             case "com.liskovsoft.smarttubetv.beta":
             case "com.teamsmart.videomanager.tv": return get(lang, "sub_smarttube");
@@ -171,6 +214,10 @@ public final class OnyxStrings {
         en.put("bt_empty", "No paired devices yet.");
         en.put("bt_connected", "Connected");
         en.put("bt_saved", "Saved");
+        en.put("bt_disconnect", "Disconnect");
+        en.put("bt_disconnecting", "Disconnecting…");
+        en.put("bt_disconnected", "Disconnected %s");
+        en.put("bt_disconnect_failed", "Could not disconnect %s");
         en.put("bt_action", "Remotes & Accessories");
         en.put("wifi_title", "Network & Internet");
         en.put("wifi_checking", "Checking connection…");
@@ -304,6 +351,10 @@ public final class OnyxStrings {
         ro.put("bt_empty", "Niciun dispozitiv asociat.");
         ro.put("bt_connected", "Conectat");
         ro.put("bt_saved", "Salvat");
+        ro.put("bt_disconnect", "Deconectează");
+        ro.put("bt_disconnecting", "Se deconectează…");
+        ro.put("bt_disconnected", "%s deconectat");
+        ro.put("bt_disconnect_failed", "Nu s-a putut deconecta %s");
         ro.put("bt_action", "Telecomenzi și Accesorii");
         ro.put("wifi_title", "Rețea și Internet");
         ro.put("wifi_checking", "Se verifică conexiunea…");
@@ -437,6 +488,10 @@ public final class OnyxStrings {
         de.put("bt_empty", "Noch keine gekoppelten Geräte.");
         de.put("bt_connected", "Verbunden");
         de.put("bt_saved", "Gespeichert");
+        de.put("bt_disconnect", "Trennen");
+        de.put("bt_disconnecting", "Wird getrennt…");
+        de.put("bt_disconnected", "%s getrennt");
+        de.put("bt_disconnect_failed", "%s konnte nicht getrennt werden");
         de.put("bt_action", "Fernbedienungen & Zubehör");
         de.put("wifi_title", "Netzwerk & Internet");
         de.put("wifi_checking", "Verbindung wird geprüft…");
@@ -570,6 +625,10 @@ public final class OnyxStrings {
         es.put("bt_empty", "Aún no hay dispositivos vinculados.");
         es.put("bt_connected", "Conectado");
         es.put("bt_saved", "Guardado");
+        es.put("bt_disconnect", "Desconectar");
+        es.put("bt_disconnecting", "Desconectando…");
+        es.put("bt_disconnected", "%s desconectado");
+        es.put("bt_disconnect_failed", "No se pudo desconectar %s");
         es.put("bt_action", "Mandos y Accesorios");
         es.put("wifi_title", "Red e Internet");
         es.put("wifi_checking", "Comprobando conexión…");
@@ -703,6 +762,10 @@ public final class OnyxStrings {
         fr.put("bt_empty", "Aucun appareil associé.");
         fr.put("bt_connected", "Connecté");
         fr.put("bt_saved", "Enregistré");
+        fr.put("bt_disconnect", "Déconnecter");
+        fr.put("bt_disconnecting", "Déconnexion…");
+        fr.put("bt_disconnected", "%s déconnecté");
+        fr.put("bt_disconnect_failed", "Impossible de déconnecter %s");
         fr.put("bt_action", "Télécommandes et Accessoires");
         fr.put("wifi_title", "Réseau et Internet");
         fr.put("wifi_checking", "Vérification de la connexion…");
@@ -836,6 +899,10 @@ public final class OnyxStrings {
         it.put("bt_empty", "Nessun dispositivo associato.");
         it.put("bt_connected", "Connesso");
         it.put("bt_saved", "Salvato");
+        it.put("bt_disconnect", "Disconnetti");
+        it.put("bt_disconnecting", "Disconnessione…");
+        it.put("bt_disconnected", "%s disconnesso");
+        it.put("bt_disconnect_failed", "Impossibile disconnettere %s");
         it.put("bt_action", "Telecomandi e Accessori");
         it.put("wifi_title", "Rete e Internet");
         it.put("wifi_checking", "Verifica connessione…");

@@ -18,7 +18,8 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
-import android.view.animation.DecelerateInterpolator;
+import android.view.animation.Interpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -49,7 +50,7 @@ public class AppCardView extends LinearLayout {
     private boolean isCurrentlyFocused = false;
     private boolean isCurrentlyGrabbed = false;
 
-    private static final DecelerateInterpolator FOCUS_INTERPOLATOR = new DecelerateInterpolator(1.7f);
+    private static final Interpolator FOCUS_INTERPOLATOR = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
     private static final Typeface SANS_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     // Shared pre-rendered card bitmaps keyed by dimensions (grabbed built lazily on rearrange)
@@ -101,6 +102,11 @@ public class AppCardView extends LinearLayout {
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             iv.setImageDrawable(icon);
             cardContainer.addView(iv);
+        } else {
+            View fallbackGlyph = AppGlyphs.createFallbackGlyphView(context, packageName, iconSize);
+            if (fallbackGlyph != null) {
+                cardContainer.addView(fallbackGlyph);
+            }
         }
 
         addView(cardContainer);
@@ -233,7 +239,8 @@ public class AppCardView extends LinearLayout {
             runningDot.animate().cancel();
             runningDot.animate()
                 .alpha(target)
-                .setDuration(180)
+                .setDuration(OnyxPrefs.animDuration(200))
+                .setInterpolator(FOCUS_INTERPOLATOR)
                 .start();
         }
     }
@@ -257,7 +264,7 @@ public class AppCardView extends LinearLayout {
         if (Math.abs(cardContainer.getRotation()) > 0.01f) {
             cardContainer.animate()
                 .rotation(0f)
-                .setDuration(120)
+                .setDuration(OnyxPrefs.animDuration(150))
                 .setInterpolator(FOCUS_INTERPOLATOR)
                 .withEndAction(() -> setWiggleLayerEnabled(false))
                 .start();
@@ -301,7 +308,7 @@ public class AppCardView extends LinearLayout {
             .scaleX(scale)
             .scaleY(scale)
             .translationY(liftY)
-            .setDuration(160)
+            .setDuration(OnyxPrefs.animDuration(190))
             .setInterpolator(FOCUS_INTERPOLATOR)
             .start();
 
@@ -320,7 +327,8 @@ public class AppCardView extends LinearLayout {
         titleView.animate().cancel();
         titleView.animate()
             .alpha(desiredAlpha)
-            .setDuration(150)
+            .setDuration(OnyxPrefs.animDuration(180))
+            .setInterpolator(FOCUS_INTERPOLATOR)
             .start();
     }
 
@@ -332,7 +340,7 @@ public class AppCardView extends LinearLayout {
             cardContainer.animate()
                 .scaleX(1.02f)
                 .scaleY(1.02f)
-                .setDuration(75)
+                .setDuration(OnyxPrefs.animDuration(90))
                 .setInterpolator(FOCUS_INTERPOLATOR)
                 .start();
         }
@@ -348,7 +356,7 @@ public class AppCardView extends LinearLayout {
             cardContainer.animate()
                 .scaleX(target)
                 .scaleY(target)
-                .setDuration(130)
+                .setDuration(OnyxPrefs.animDuration(150))
                 .setInterpolator(FOCUS_INTERPOLATOR)
                 .start();
         }
