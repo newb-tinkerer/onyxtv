@@ -2,7 +2,7 @@
 
 # OnyxTV
 
-A ~120 KB minimalist Android TV / Google TV launcher and a set of safe ADB debloat scripts.
+A lightweight minimalist Android TV / Google TV launcher and a set of safe ADB debloat scripts.
 
 No ads, no recommendations, no background polling, no Gradle, no third-party libraries, no root.
 
@@ -24,7 +24,7 @@ No ads, no recommendations, no background polling, no Gradle, no third-party lib
 
 My Chromecast with Google TV (HD) only has ~1.4 GB of usable RAM and 4.4 GB of storage. The stock Google TV home screen constantly reloads ads and recommendations in the background, making the whole box feel sluggish.
 
-I wanted a dead-simple dark launcher that stays out of the way, stays completely silent at idle, shows RAM and storage at a glance, and lets me force-stop background apps with one button press. Everything here is plain Java built directly with `aapt2`, `javac`, and `d8 --release`, so the whole APK comes out to around **120 KB** and runs on **under 1 MB of Java heap** with **zero idle wakeups**.
+I wanted a dead-simple dark launcher that stays out of the way, stays completely silent at idle, shows RAM and storage at a glance, and lets me force-stop background apps with one button press. Everything here is plain Java built directly with `aapt2`, `javac`, and `d8 --release`, so the whole APK stays tiny and runs on **under 1 MB of Java heap** with **zero idle wakeups**.
 
 There is no catch, no tracking, and no data collection of any kind. The only network request OnyxTV ever makes is checking GitHub Releases for updates. Everything is open source, safe to try, and completely reversible. It is just a free launcher built to help older or low-RAM TV devices feel fast again.
 
