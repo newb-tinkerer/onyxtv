@@ -27,6 +27,8 @@ I wanted a dead-simple dark launcher that stays out of the way, stays completely
 
 There is no catch, no tracking, and no data collection of any kind. The only network request OnyxTV ever makes is checking GitHub Releases for updates. Everything is open source, safe to try, and completely reversible. It is just a free launcher built to help older or low-RAM TV devices feel fast again.
 
+**Transparency note:** OnyxTV is vibe-coded—built iteratively with AI assistance and tested directly on my own Chromecast with Google TV. All of the source code is plain Java with zero third-party dependencies, so it is straightforward to read and audit yourself.
+
 ---
 
 ## Features & Demos
