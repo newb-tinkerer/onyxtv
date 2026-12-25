@@ -18,6 +18,7 @@ import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.util.TypedValue;
@@ -80,6 +81,10 @@ public class RemoteButtonService extends AccessibilityService {
 
     private static final String TAG = "OnyxTV_Key";
     private static final String PKG_TV_SETTINGS = "com.android.tv.settings";
+    private static final String PKG_GOOGLE_TV_LAUNCHER = "com.google.android.apps.tv.launcherx";
+    private static final String PKG_ANDROID_TV_LAUNCHER = "com.google.android.tvlauncher";
+    private static final String PKG_FIRE_TV_LAUNCHER = "com.amazon.tv.launcher";
+    private static final String PKG_NVIDIA_LAUNCHER = "com.nvidia.leanbacklauncher";
     private static final Typeface SANS_LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL);
     private static final Typeface SANS_REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
 
@@ -119,6 +124,7 @@ public class RemoteButtonService extends AccessibilityService {
     private volatile int btScrollAttempts = 0;
     private long availMemBefore = 0L;
     private volatile long lastActionTimeMs = 0L;
+    private volatile long lastHomeOverrideMs = 0L;
     private volatile String cachedLabelsLocale = null;
     private volatile String[] cachedForceStopLabels = null;
     private volatile String[] cachedOkLabels = null;
@@ -181,6 +187,29 @@ public class RemoteButtonService extends AccessibilityService {
 
     public static boolean isReady() {
         return instance != null;
+    }
+
+    public static boolean isEnabledInSettings(Context ctx) {
+        if (instance != null) return true;
+        try {
+            String enabled = Settings.Secure.getString(
+                ctx.getContentResolver(),
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            );
+            if (enabled == null || enabled.isEmpty()) return false;
+            String pkg = ctx.getPackageName();
+            return enabled.contains(pkg + "/.RemoteButtonService")
+                || enabled.contains(pkg + "/com.tvos.launcher.RemoteButtonService");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isStockLauncherPackage(String pkg) {
+        return PKG_GOOGLE_TV_LAUNCHER.equals(pkg)
+            || PKG_ANDROID_TV_LAUNCHER.equals(pkg)
+            || PKG_FIRE_TV_LAUNCHER.equals(pkg)
+            || PKG_NVIDIA_LAUNCHER.equals(pkg);
     }
 
     public static void handleAssistTrigger(Context ctx) {
@@ -880,13 +909,33 @@ public class RemoteButtonService extends AccessibilityService {
         }
     }
 
-    // --- ACCESSIBILITY FORCE-STOP & BLUETOOTH SETTINGS AUTOMATION ---
+    // --- ACCESSIBILITY FORCE-STOP, BLUETOOTH SETTINGS & ZERO-ADB HOME OVERRIDE ---
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        final int curState = state;
-        if (curState == STATE_IDLE || curState == STATE_PREPARING || event == null) return;
+        if (event == null) return;
         CharSequence pkgCs = event.getPackageName();
-        if (pkgCs == null || !PKG_TV_SETTINGS.equals(pkgCs.toString())) return;
+        if (pkgCs == null) return;
+        String pkg = pkgCs.toString();
+
+        final int curState = state;
+        if (curState == STATE_IDLE) {
+            if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                    && isStockLauncherPackage(pkg)
+                    && OnyxPrefs.isOverrideHomeEnabled(this)) {
+                CharSequence clsCs = event.getClassName();
+                String cls = clsCs != null ? clsCs.toString() : "";
+                if (!cls.contains("Dialog") && !cls.contains("Popup")) {
+                    long now = SystemClock.uptimeMillis();
+                    if (now - lastHomeOverrideMs >= 350L) {
+                        lastHomeOverrideMs = now;
+                        returnToHome();
+                    }
+                }
+            }
+            return;
+        }
+        if (curState == STATE_PREPARING) return;
+        if (!PKG_TV_SETTINGS.equals(pkg)) return;
 
         if (curState == STATE_OPEN_BT_SETTINGS
                 || curState == STATE_BT_DISCONNECT_FIND_MENU

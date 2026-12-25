@@ -1,5 +1,6 @@
 package com.tvos.launcher;
 
+import android.Manifest;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
@@ -158,12 +159,17 @@ public class MainActivity extends Activity {
     private TextView wifiIpVal;
     private TextView wifiSignalVal;
     private TextView wifiSpeedVal;
+    private TextView wifiPermBtn;
     private TextView wifiActionBtn;
 
-    // OnyxTV Settings dropdown UI & state (clock, language, remote shortcuts, hidden apps, OTA)
+    private static final int REQ_PERM_BT = 101;
+    private static final int REQ_PERM_LOC = 102;
+
+    // OnyxTV Settings dropdown UI & state (clock, home override, TV setup, remote shortcuts, hidden apps, OTA)
     private static final int SETTINGS_PAGE_MAIN = 0;
     private static final int SETTINGS_PAGE_REMOTE = 1;
     private static final int SETTINGS_PAGE_HIDDEN = 2;
+    private static final int SETTINGS_PAGE_SETUP = 3;
     private int settingsPage = SETTINGS_PAGE_MAIN;
 
     private LinearLayout settingsDropdown;
@@ -178,11 +184,17 @@ public class MainActivity extends Activity {
     private LinearLayout settingsHiddenList;
     private TextView settingsHiddenRestoreAllBtn;
     private TextView settingsHiddenBackBtn;
+    private LinearLayout settingsSetupPage;
+    private TextView settingsSetupIntro;
+    private LinearLayout settingsSetupList;
+    private TextView settingsSetupBackBtn;
 
     private TextView settingsTitleView;
     private TextView settingsVersionBadge;
     private SettingRow serviceWarningRow;
     private SettingRow clockRow;
+    private SettingRow overrideHomeRow;
+    private SettingRow tvSetupRow;
     private SettingRow remoteShortcutsRow;
     private SettingRow hiddenAppsRow;
     private SettingRow refreshPerfRow;
@@ -620,6 +632,22 @@ public class MainActivity extends Activity {
 
         // Check GitHub Releases after initial UI settles
         handler.postDelayed(() -> triggerUpdateCheck(false), 2500);
+
+        // For TV-only installs (no ADB deploy.sh), open the 1-minute TV Setup checklist once
+        if (!OnyxPrefs.isSetupPrompted(this)) {
+            if (RemoteButtonService.isEnabledInSettings(this)) {
+                OnyxPrefs.setSetupPrompted(this, true);
+            } else {
+                handler.postDelayed(() -> {
+                    if (isActivityDestroyed || !isResumed) return;
+                    OnyxPrefs.setSetupPrompted(this, true);
+                    if (!RemoteButtonService.isEnabledInSettings(this)
+                            && activeDropdown == DROPDOWN_NONE && !appMenuVisible) {
+                        openSettingsSetupPage();
+                    }
+                }, 650);
+            }
+        }
     }
 
     @Override
@@ -639,6 +667,17 @@ public class MainActivity extends Activity {
         updateSystemStatsAsync();
         updateWifiStatusAsync();
         updateBluetoothStatusAsync();
+        if (activeDropdown == DROPDOWN_SETTINGS) {
+            if (settingsPage == SETTINGS_PAGE_SETUP) {
+                rebuildSetupChecklist();
+            } else {
+                refreshSettingsDropdownContent();
+            }
+        } else if (activeDropdown == DROPDOWN_BT) {
+            refreshBluetoothDropdownAsync();
+        } else if (activeDropdown == DROPDOWN_WIFI) {
+            refreshWifiDropdownAsync();
+        }
         if (appsDirty) {
             loadAppsAsync();
         } else {
@@ -780,15 +819,19 @@ public class MainActivity extends Activity {
                 }
                 return super.dispatchKeyEvent(event);
             }
-            TextView activeBtn = wifiActionBtn;
-
-            if (code == KeyEvent.KEYCODE_DPAD_UP) {
-                return true;
-            }
-            if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+            if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                    if (activeBtn != null && !activeBtn.hasFocus()) {
-                        activeBtn.requestFocus();
+                    boolean hasPerm = wifiPermBtn != null && wifiPermBtn.getVisibility() == View.VISIBLE;
+                    if (hasPerm) {
+                        if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                            wifiPermBtn.requestFocus();
+                        } else if (getCurrentFocus() == wifiPermBtn && wifiActionBtn != null) {
+                            wifiActionBtn.requestFocus();
+                        } else if (wifiActionBtn != null && !wifiActionBtn.hasFocus()) {
+                            wifiPermBtn.requestFocus();
+                        }
+                    } else if (code == KeyEvent.KEYCODE_DPAD_DOWN && wifiActionBtn != null && !wifiActionBtn.hasFocus()) {
+                        wifiActionBtn.requestFocus();
                     }
                 }
                 return true;
@@ -1646,6 +1689,10 @@ public class MainActivity extends Activity {
         TextView[] r4 = addDropdownInfoRow(panel, str("wifi_row_speed"), "--", true);
         wifiSpeedLbl = r4[0]; wifiSpeedVal = r4[1];
 
+        wifiPermBtn = createDropdownActionButton(str("perm_grant_wifi"), v -> requestLocationPermission());
+        wifiPermBtn.setVisibility(View.GONE);
+        panel.addView(wifiPermBtn);
+
         wifiActionBtn = createDropdownActionButton(str("wifi_action"), v -> {
             closeActiveDropdown(false);
             openWifiSettings();
@@ -1963,6 +2010,25 @@ public class MainActivity extends Activity {
             handler.post(() -> {
                 if (isActivityDestroyed || btDevicesContainer == null) return;
                 btDevicesContainer.removeAllViews();
+                if (!hasBluetoothPermission()) {
+                    btStatusSubtitle.setText(str("perm_bt_needed"));
+                    btStatusSubtitle.setTextColor(0xFFF2C14E);
+                    SettingRow grantRow = new SettingRow(
+                        MainActivity.this,
+                        str("perm_grant_bt"),
+                        str("setup_allow"),
+                        this::requestBluetoothPermission
+                    );
+                    styleAmberRow(grantRow);
+                    btDevicesContainer.addView(grantRow.root, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    ));
+                    btDevicesScroll.setFocusable(false);
+                    if (activeDropdown == DROPDOWN_BT && !btUserNavigated) {
+                        grantRow.root.requestFocus();
+                    }
+                    return;
+                }
                 if (!fEnabled) {
                     btStatusSubtitle.setText(str("bt_off"));
                     btStatusSubtitle.setTextColor(0x99FFFFFF);
@@ -2186,6 +2252,7 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
 
             final boolean fConnected = connected;
+            final boolean fIsEthernet = isEthernet;
             final String fNetwork = networkName;
             final String fIp = ipAddr;
             final String fSignal = signalText;
@@ -2199,6 +2266,10 @@ public class MainActivity extends Activity {
                 wifiIpVal.setText(fIp);
                 wifiSignalVal.setText(fSignal);
                 wifiSpeedVal.setText(fSpeed);
+                if (wifiPermBtn != null) {
+                    boolean needLoc = fConnected && !fIsEthernet && !hasLocationPermission();
+                    wifiPermBtn.setVisibility(needLoc ? View.VISIBLE : View.GONE);
+                }
             });
         });
     }
@@ -2330,29 +2401,10 @@ public class MainActivity extends Activity {
         settingsMainPage = new LinearLayout(this);
         settingsMainPage.setOrientation(LinearLayout.VERTICAL);
 
-        serviceWarningRow = new SettingRow(this, str("set_service_off"), str("set_service_fix"), () -> {
-            closeActiveDropdown(false);
-            openAccessibilitySettings();
-        });
-        final GradientDrawable warnNormalBg = new GradientDrawable();
-        warnNormalBg.setShape(GradientDrawable.RECTANGLE);
-        warnNormalBg.setCornerRadius(dp(10));
-        warnNormalBg.setColor(0x1AF2C14E);
-        warnNormalBg.setStroke(dp(1), 0x44F2C14E);
-        final GradientDrawable warnFocusedBg = new GradientDrawable();
-        warnFocusedBg.setShape(GradientDrawable.RECTANGLE);
-        warnFocusedBg.setCornerRadius(dp(10));
-        warnFocusedBg.setColor(0xFFF2C14E);
-
-        serviceWarningRow.labelView.setTextColor(0xFFF2C14E);
-        serviceWarningRow.valueView.setTextColor(0xFFF2C14E);
-        serviceWarningRow.root.setBackground(warnNormalBg);
-        serviceWarningRow.root.setOnFocusChangeListener((v, hasFocus) -> {
-            serviceWarningRow.root.setBackground(hasFocus ? warnFocusedBg : warnNormalBg);
-            int txt = hasFocus ? Color.BLACK : 0xFFF2C14E;
-            serviceWarningRow.labelView.setTextColor(txt);
-            serviceWarningRow.valueView.setTextColor(txt);
-        });
+        serviceWarningRow = new SettingRow(this, str("set_service_off"), str("set_service_fix"), () ->
+            showSettingsPage(SETTINGS_PAGE_SETUP)
+        );
+        styleAmberRow(serviceWarningRow);
         serviceWarningRow.root.setVisibility(View.GONE);
         LinearLayout.LayoutParams warnLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -2364,6 +2416,28 @@ public class MainActivity extends Activity {
         settingsMainPage.addView(clockRow.root, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
+
+        overrideHomeRow = new SettingRow(this, str("set_override_home"), "", this::toggleOverrideHome);
+        LinearLayout.LayoutParams rLpHome = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        rLpHome.topMargin = dp(6);
+        settingsMainPage.addView(overrideHomeRow.root, rLpHome);
+
+        tvSetupRow = new SettingRow(this, str("set_tv_setup"), "", () -> showSettingsPage(SETTINGS_PAGE_SETUP));
+        final View.OnFocusChangeListener prevSetupFocus = tvSetupRow.root.getOnFocusChangeListener();
+        tvSetupRow.root.setOnFocusChangeListener((v, hasFocus) -> {
+            if (prevSetupFocus != null) prevSetupFocus.onFocusChange(v, hasFocus);
+            if (!hasFocus) {
+                int missing = countMissingSetupItems();
+                tvSetupRow.valueView.setTextColor(missing == 0 ? 0xFF6EE798 : 0xFFF2C14E);
+            }
+        });
+        LinearLayout.LayoutParams rLpSetup = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        rLpSetup.topMargin = dp(6);
+        settingsMainPage.addView(tvSetupRow.root, rLpSetup);
 
         remoteShortcutsRow = new SettingRow(this, str("set_remote"), "", () -> showSettingsPage(SETTINGS_PAGE_REMOTE));
         LinearLayout.LayoutParams rLp2 = new LinearLayout.LayoutParams(
@@ -2550,6 +2624,39 @@ public class MainActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
+        // --- PAGE 3: TV SETUP & PERMISSIONS (ZERO-ADB ONBOARDING) ---
+        settingsSetupPage = new LinearLayout(this);
+        settingsSetupPage.setOrientation(LinearLayout.VERTICAL);
+        settingsSetupPage.setVisibility(View.GONE);
+
+        settingsSetupIntro = new TextView(this);
+        settingsSetupIntro.setText(str("setup_intro"));
+        settingsSetupIntro.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        settingsSetupIntro.setTypeface(SANS_REGULAR);
+        settingsSetupIntro.setTextColor(0xB8FFFFFF);
+        settingsSetupIntro.setLineSpacing(dp(2f), 1.0f);
+        LinearLayout.LayoutParams introLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        introLp.bottomMargin = dp(10);
+        settingsSetupPage.addView(settingsSetupIntro, introLp);
+
+        settingsSetupList = new LinearLayout(this);
+        settingsSetupList.setOrientation(LinearLayout.VERTICAL);
+        settingsSetupPage.addView(settingsSetupList, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        settingsSetupBackBtn = createDropdownActionButton(str("set_back"), v -> showSettingsPage(SETTINGS_PAGE_MAIN));
+        LinearLayout.LayoutParams sBackLp = (LinearLayout.LayoutParams) settingsSetupBackBtn.getLayoutParams();
+        sBackLp.topMargin = dp(10);
+        settingsSetupBackBtn.setLayoutParams(sBackLp);
+        settingsSetupPage.addView(settingsSetupBackBtn);
+
+        pageHost.addView(settingsSetupPage, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
         settingsScroll.addView(pageHost, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
@@ -2566,6 +2673,9 @@ public class MainActivity extends Activity {
         settingsMainPage.setVisibility(page == SETTINGS_PAGE_MAIN ? View.VISIBLE : View.GONE);
         settingsRemotePage.setVisibility(page == SETTINGS_PAGE_REMOTE ? View.VISIBLE : View.GONE);
         settingsHiddenPage.setVisibility(page == SETTINGS_PAGE_HIDDEN ? View.VISIBLE : View.GONE);
+        if (settingsSetupPage != null) {
+            settingsSetupPage.setVisibility(page == SETTINGS_PAGE_SETUP ? View.VISIBLE : View.GONE);
+        }
         if (settingsVersionBadge != null) {
             settingsVersionBadge.setVisibility(page == SETTINGS_PAGE_MAIN ? View.VISIBLE : View.GONE);
         }
@@ -2578,6 +2688,10 @@ public class MainActivity extends Activity {
             settingsTitleView.setText(str("set_hidden"));
             updateSpotlightText("__settings_hidden__", str("set_hidden"), str("spot_hidden_sub"));
             rebuildHiddenAppsList();
+        } else if (page == SETTINGS_PAGE_SETUP) {
+            settingsTitleView.setText(str("set_tv_setup"));
+            updateSpotlightText("__settings_setup__", str("set_tv_setup"), str("spot_setup_sub"));
+            rebuildSetupChecklist();
         } else {
             settingsTitleView.setText(str("set_title"));
             updateSettingsSpotlight();
@@ -2598,6 +2712,8 @@ public class MainActivity extends Activity {
                 list.add(serviceWarningRow.root);
             }
             if (clockRow != null) list.add(clockRow.root);
+            if (overrideHomeRow != null) list.add(overrideHomeRow.root);
+            if (tvSetupRow != null) list.add(tvSetupRow.root);
             if (remoteShortcutsRow != null) list.add(remoteShortcutsRow.root);
             if (hiddenAppsRow != null) list.add(hiddenAppsRow.root);
             if (refreshPerfRow != null) list.add(refreshPerfRow.root);
@@ -2626,6 +2742,14 @@ public class MainActivity extends Activity {
                 list.add(settingsHiddenRestoreAllBtn);
             }
             if (settingsHiddenBackBtn != null) list.add(settingsHiddenBackBtn);
+        } else if (settingsPage == SETTINGS_PAGE_SETUP) {
+            if (settingsSetupList != null) {
+                for (int i = 0; i < settingsSetupList.getChildCount(); i++) {
+                    View c = settingsSetupList.getChildAt(i);
+                    if (c.getVisibility() == View.VISIBLE && c.isFocusable()) list.add(c);
+                }
+            }
+            if (settingsSetupBackBtn != null) list.add(settingsSetupBackBtn);
         }
         return list;
     }
@@ -2857,6 +2981,8 @@ public class MainActivity extends Activity {
         if (settingsPage == SETTINGS_PAGE_MAIN) {
             if (clockRow != null && focused == clockRow.root) {
                 cycleClockMode(delta);
+            } else if (overrideHomeRow != null && focused == overrideHomeRow.root) {
+                toggleOverrideHome();
             }
         } else if (settingsPage == SETTINGS_PAGE_REMOTE) {
             Object tag = focused.getTag();
@@ -2874,6 +3000,201 @@ public class MainActivity extends Activity {
         lastAmPmStr = "";
         updateClock();
         refreshSettingsDropdownContent();
+    }
+
+    private void toggleOverrideHome() {
+        boolean next = !OnyxPrefs.isOverrideHomeEnabled(this);
+        OnyxPrefs.setOverrideHomeEnabled(this, next);
+        refreshSettingsDropdownContent();
+    }
+
+    private boolean hasBluetoothPermission() {
+        return Build.VERSION.SDK_INT < 31
+            || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasLocationPermission() {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasInstallPackagesPermission() {
+        return getPackageManager().canRequestPackageInstalls();
+    }
+
+    private int countMissingSetupItems() {
+        int missing = 0;
+        if (!RemoteButtonService.isReady()) missing++;
+        if (!hasBluetoothPermission()) missing++;
+        if (!hasLocationPermission()) missing++;
+        if (!hasInstallPackagesPermission()) missing++;
+        return missing;
+    }
+
+    private void requestBluetoothPermission() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, REQ_PERM_BT);
+        }
+    }
+
+    private void requestLocationPermission() {
+        requestPermissions(new String[]{
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        }, REQ_PERM_LOC);
+    }
+
+    private void openInstallUnknownAppsSettings() {
+        try {
+            Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+            perm.setData(Uri.parse("package:" + getPackageName()));
+            perm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(perm);
+        } catch (Exception e) {
+            openAccessibilitySettings();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_PERM_BT) {
+            updateBluetoothStatusAsync();
+            if (activeDropdown == DROPDOWN_BT) {
+                refreshBluetoothDropdownAsync();
+            }
+        } else if (requestCode == REQ_PERM_LOC) {
+            if (activeDropdown == DROPDOWN_WIFI) {
+                refreshWifiDropdownAsync();
+            }
+        }
+        if (activeDropdown == DROPDOWN_SETTINGS) {
+            if (settingsPage == SETTINGS_PAGE_SETUP) {
+                rebuildSetupChecklist();
+            } else {
+                refreshSettingsDropdownContent();
+            }
+        }
+    }
+
+    private void styleAmberRow(SettingRow row) {
+        final GradientDrawable normalBg = new GradientDrawable();
+        normalBg.setShape(GradientDrawable.RECTANGLE);
+        normalBg.setCornerRadius(dp(10));
+        normalBg.setColor(0x1AF2C14E);
+        normalBg.setStroke(dp(1), 0x44F2C14E);
+        final GradientDrawable focusedBg = new GradientDrawable();
+        focusedBg.setShape(GradientDrawable.RECTANGLE);
+        focusedBg.setCornerRadius(dp(10));
+        focusedBg.setColor(0xFFF2C14E);
+
+        row.labelView.setTextColor(0xFFF2C14E);
+        row.valueView.setTextColor(0xFFF2C14E);
+        row.root.setBackground(normalBg);
+        row.root.setOnFocusChangeListener((v, hasFocus) -> {
+            row.root.setBackground(hasFocus ? focusedBg : normalBg);
+            int txt = hasFocus ? Color.BLACK : 0xFFF2C14E;
+            row.labelView.setTextColor(txt);
+            row.valueView.setTextColor(txt);
+        });
+    }
+
+    private void styleDoneRow(SettingRow row) {
+        final GradientDrawable normalBg = new GradientDrawable();
+        normalBg.setShape(GradientDrawable.RECTANGLE);
+        normalBg.setCornerRadius(dp(10));
+        normalBg.setColor(0x145CE08C);
+        normalBg.setStroke(dp(1), 0x335CE08C);
+        final GradientDrawable focusedBg = new GradientDrawable();
+        focusedBg.setShape(GradientDrawable.RECTANGLE);
+        focusedBg.setCornerRadius(dp(10));
+        focusedBg.setColor(0xF2FFFFFF);
+
+        row.labelView.setTextColor(0xE8FFFFFF);
+        row.valueView.setTextColor(0xFF6EE798);
+        row.root.setBackground(normalBg);
+        row.root.setOnFocusChangeListener((v, hasFocus) -> {
+            row.root.setBackground(hasFocus ? focusedBg : normalBg);
+            row.labelView.setTextColor(hasFocus ? Color.BLACK : 0xE8FFFFFF);
+            row.valueView.setTextColor(hasFocus ? 0xFF1F9D55 : 0xFF6EE798);
+        });
+    }
+
+    private void rebuildSetupChecklist() {
+        if (settingsSetupList == null) return;
+        View prevFocus = getCurrentFocus();
+        int prevIdx = -1;
+        for (int i = 0; i < settingsSetupList.getChildCount(); i++) {
+            if (settingsSetupList.getChildAt(i) == prevFocus) {
+                prevIdx = i;
+                break;
+            }
+        }
+        settingsSetupList.removeAllViews();
+
+        boolean accReady = RemoteButtonService.isReady();
+        addSetupRow(
+            str("setup_item_service"),
+            accReady ? str("setup_done") : str("setup_enable"),
+            accReady,
+            this::openAccessibilitySettings
+        );
+
+        if (Build.VERSION.SDK_INT >= 31) {
+            boolean btReady = hasBluetoothPermission();
+            addSetupRow(
+                str("setup_item_bt"),
+                btReady ? str("setup_done") : str("setup_allow"),
+                btReady,
+                this::requestBluetoothPermission
+            );
+        }
+
+        boolean locReady = hasLocationPermission();
+        addSetupRow(
+            str("setup_item_wifi"),
+            locReady ? str("setup_done") : str("setup_allow"),
+            locReady,
+            this::requestLocationPermission
+        );
+
+        boolean otaReady = hasInstallPackagesPermission();
+        addSetupRow(
+            str("setup_item_ota"),
+            otaReady ? str("setup_done") : str("setup_allow"),
+            otaReady,
+            this::openInstallUnknownAppsSettings
+        );
+
+        if (activeDropdown == DROPDOWN_SETTINGS && settingsPage == SETTINGS_PAGE_SETUP) {
+            if (prevIdx >= 0 && prevIdx < settingsSetupList.getChildCount()) {
+                settingsSetupList.getChildAt(prevIdx).requestFocus();
+            } else if (settingsSetupList.getChildCount() > 0) {
+                settingsSetupList.getChildAt(0).requestFocus();
+            }
+        }
+    }
+
+    private void addSetupRow(String label, String status, boolean done, Runnable action) {
+        SettingRow row = new SettingRow(this, label, status, action);
+        if (done) {
+            styleDoneRow(row);
+        } else {
+            styleAmberRow(row);
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        if (settingsSetupList.getChildCount() > 0) {
+            lp.topMargin = dp(6);
+        }
+        settingsSetupList.addView(row.root, lp);
+    }
+
+    private void openSettingsSetupPage() {
+        if (activeDropdown != DROPDOWN_SETTINGS) {
+            toggleDropdown(DROPDOWN_SETTINGS);
+        }
+        showSettingsPage(SETTINGS_PAGE_SETUP);
     }
 
     private String resolveAppLabel(String pkg) {
@@ -2948,6 +3269,9 @@ public class MainActivity extends Activity {
             settingsMainPage.setVisibility(View.VISIBLE);
             settingsRemotePage.setVisibility(View.GONE);
             settingsHiddenPage.setVisibility(View.GONE);
+            if (settingsSetupPage != null) {
+                settingsSetupPage.setVisibility(View.GONE);
+            }
             if (settingsVersionBadge != null) {
                 settingsVersionBadge.setVisibility(View.VISIBLE);
             }
@@ -3060,6 +3384,20 @@ public class MainActivity extends Activity {
                 ? str("set_clock_12")
                 : str("set_clock_24");
             clockRow.valueView.setText("‹ " + modeLabel + " ›");
+        }
+        if (overrideHomeRow != null) {
+            boolean enabled = OnyxPrefs.isOverrideHomeEnabled(this);
+            overrideHomeRow.valueView.setText("‹ " + str(enabled ? "set_on" : "set_off") + " ›");
+        }
+        if (tvSetupRow != null) {
+            int missing = countMissingSetupItems();
+            if (missing == 0) {
+                tvSetupRow.valueView.setText(str("setup_all_done"));
+                tvSetupRow.valueView.setTextColor(tvSetupRow.root.hasFocus() ? Color.BLACK : 0xFF6EE798);
+            } else {
+                tvSetupRow.valueView.setText(fmt("setup_remaining", missing));
+                tvSetupRow.valueView.setTextColor(tvSetupRow.root.hasFocus() ? Color.BLACK : 0xFFF2C14E);
+            }
         }
         if (remoteShortcutsRow != null) {
             int count = OnyxPrefs.getButtonMappings(this).size();

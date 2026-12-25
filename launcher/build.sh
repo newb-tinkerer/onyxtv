@@ -80,5 +80,7 @@ fi
   --out "$BUILD_DIR/$APK_NAME" \
   "$BUILD_DIR/aligned.apk"
 
-ls -lh "$BUILD_DIR/$APK_NAME"
-echo "Build succeeded: $BUILD_DIR/$APK_NAME"
+cp "$BUILD_DIR/$APK_NAME" "$BUILD_DIR/onyxtv-latest.apk"
+
+ls -lh "$BUILD_DIR/$APK_NAME" "$BUILD_DIR/onyxtv-latest.apk"
+echo "Build succeeded: $BUILD_DIR/$APK_NAME (and $BUILD_DIR/onyxtv-latest.apk)"

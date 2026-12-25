@@ -26,6 +26,8 @@ public final class OnyxPrefs {
     private static final String KEY_HIDDEN_APPS = "hidden_apps";
     private static final String KEY_PROTECTED_APPS = "protected_apps";
     private static final String KEY_BUTTON_MAP = "button_map_v2";
+    private static final String KEY_OVERRIDE_HOME = "override_home";
+    private static final String KEY_SETUP_PROMPTED = "setup_prompted";
 
     public static final int CLOCK_24H = 1;
     public static final int CLOCK_12H = 2;
@@ -36,6 +38,7 @@ public final class OnyxPrefs {
 
     private static volatile SparseArray<String> cachedButtonMap = null;
     private static volatile float cachedAnimScale = 1.0f;
+    private static volatile Boolean cachedOverrideHome = null;
 
     private OnyxPrefs() {}
 
@@ -82,6 +85,30 @@ public final class OnyxPrefs {
 
     public static void setClockMode(Context ctx, int mode) {
         prefs(ctx).edit().putInt(KEY_CLOCK_MODE, mode).apply();
+    }
+
+    /**
+     * Zero-allocation cached flag for RemoteButtonService zero-ADB Home launcher override.
+     */
+    public static boolean isOverrideHomeEnabled(Context ctx) {
+        Boolean cached = cachedOverrideHome;
+        if (cached != null) return cached;
+        boolean val = prefs(ctx).getBoolean(KEY_OVERRIDE_HOME, true);
+        cachedOverrideHome = val;
+        return val;
+    }
+
+    public static void setOverrideHomeEnabled(Context ctx, boolean enabled) {
+        cachedOverrideHome = enabled;
+        prefs(ctx).edit().putBoolean(KEY_OVERRIDE_HOME, enabled).apply();
+    }
+
+    public static boolean isSetupPrompted(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_SETUP_PROMPTED, false);
+    }
+
+    public static void setSetupPrompted(Context ctx, boolean prompted) {
+        prefs(ctx).edit().putBoolean(KEY_SETUP_PROMPTED, prompted).apply();
     }
 
     public static String getLanguage(Context ctx) {

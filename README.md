@@ -6,7 +6,7 @@ A ~100 KB minimalist Android TV / Google TV launcher and a set of safe ADB deblo
 
 No ads, no recommendations, no background polling, no Gradle, no third-party libraries, no root.
 
-[![Release](https://img.shields.io/badge/Release-v1.0.3-111319?style=flat-square)](https://github.com/newb-tinkerer/onyxtv/releases)
+[![Release](https://img.shields.io/badge/Release-v1.0.4-111319?style=flat-square)](https://github.com/newb-tinkerer/onyxtv/releases)
 [![APK Size](https://img.shields.io/badge/APK-~100_KB-111319?style=flat-square&logo=android&logoColor=white)](launcher/build.sh)
 [![Android TV](https://img.shields.io/badge/Android_TV-10--14-111319?style=flat-square)](launcher/AndroidManifest.xml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-111319?style=flat-square)](LICENSE)
@@ -45,7 +45,7 @@ There is no catch, no tracking, and no data collection of any kind. The only net
 - **Clock & Date:** Driven by `ACTION_TIME_TICK` with `24-hour` / `12-hour` toggle.
 - **Bluetooth (`ᛒ 1`):** Event-driven via `BroadcastReceiver`. Shows how many Bluetooth devices are currently connected and opens a quick-status dropdown with paired devices, live battery/status, one-click **Disconnect** for connected paired devices (excluding the TV remote), and a shortcut to **Settings → Remotes & Accessories**.
 - **Wi-Fi / Ethernet:** Event-driven via `NetworkCallback` with dedicated icons for Wi-Fi, wired Ethernet, and offline state. Opens a dropdown with network name, IP address, signal strength, link speed / band, and a shortcut to **Network Settings**.
-- **OnyxTV Settings (sliders icon):** Lazily inflated dropdown with **Clock Format**, **Remote Shortcuts**, **Hidden Apps**, **Refresh Performance (`↻`)**, and inline **Software Update** checks.
+- **OnyxTV Settings (sliders icon):** Lazily inflated dropdown with **Clock Format**, **Override Home Button**, **TV Setup**, **Remote Shortcuts**, **Hidden Apps**, **Refresh Performance (`↻`)**, and inline **Software Update** checks.
 - **Auto Localization:** Automatically matches Android TV's system language (`English`, `Română`, `Deutsch`, `Español`, `Français`, `Italiano`, defaulting to English), loading only the active locale in memory.
 
 ---
@@ -82,7 +82,7 @@ There is no catch, no tracking, and no data collection of any kind. The only net
   <sub><em>Triggering Refresh Performance (via the Assistant button, a remapped shortcut, or OnyxTV Settings) clears background memory and force-stops active apps behind a dark spinner overlay, then fades cleanly back to the home screen with the result summary.</em></sub>
 </div>
 
-On unrooted Android TV 14, third-party apps can't call `forceStopPackage()` directly. Instead, `RemoteButtonService` (an `AccessibilityService` scoped strictly to `com.android.tv.settings` so it never wakes up during video playback) opens each active app's App Info screen and taps **Force stop → OK** behind a fullscreen dark overlay.
+On unrooted Android TV 14, third-party apps can't call `forceStopPackage()` directly. Instead, `RemoteButtonService` (an `AccessibilityService` scoped strictly to Android TV Settings and stock launchers so it never wakes up during video playback) opens each active app's App Info screen and taps **Force stop → OK** behind a fullscreen dark overlay, and can also override the TV Home button without ADB.
 
 Need a VPN or background utility to stay alive? Long-press its card and toggle **Protect from Refresh** to exclude it from both background kills and Force Stop—protected apps show a subtle `• Protected` tag in the spotlight subtitle.
 
@@ -136,12 +136,36 @@ Need a VPN or background utility to stay alive? Long-press its card and toggle *
 
 ## Setup
 
-### Requirements
+### Option 1: Install directly on your TV (No PC or ADB required)
+
+You can install and configure OnyxTV using just your TV remote:
+
+1. Open the **Google Play Store** on your TV and install **Downloader by AFTVnews** (free).
+2. Open **Downloader** and enter the latest APK URL *(or paste the short code once generated at [go.aftvnews.com](https://go.aftvnews.com))*:
+   ```text
+   https://github.com/newb-tinkerer/onyxtv/releases/latest/download/onyxtv-latest.apk
+   ```
+3. When prompted, allow **Install unknown apps** for Downloader and tap **Install**.
+4. Open **OnyxTV** from your Apps list — the built-in **TV Setup** checklist will pop up automatically on first launch (and is always available under **OnyxTV Settings → TV Setup**):
+   - **Remote & Home Service:** Opens TV Accessibility Settings → enable **OnyxTV Remote Service**. This immediately enables **Override Home Button** (so pressing Home opens OnyxTV without ADB), **Refresh Performance** (Force Stop), and **Remote Shortcuts**.
+   - **Bluetooth Devices** *(Android 12+)*: Click **Allow** to show paired devices and battery levels in the top bar.
+   - **Wi-Fi Network Name:** Click **Allow** to display your Wi-Fi SSID in the Network dropdown.
+   - **App Updates (OTA):** Enable **Install unknown apps** for OnyxTV so future releases update directly inside the launcher.
+
+*(Want to visit the stock Google TV home screen temporarily? Toggle **OnyxTV Settings → Override Home Button → Off** anytime.)*
+
+---
+
+### Option 2: Build & deploy from a PC via ADB (+ optional OS debloat)
+
+For power users who want to compile from source or apply the extra OS-level debloat (`pm disable-user`, cached apps freezer, and animation scales, which Android restricts to ADB):
+
+#### Requirements
 - Android SDK (`build-tools`, `platforms`, `adb` in `PATH`) and JDK 11+
 - USB or Wireless ADB debugging enabled on your TV
 - Connected via `adb connect <TV_IP>:<PORT>`
 
-### 1. Build & install the launcher
+#### 1. Build & install the launcher
 
 ```bash
 ./launcher/deploy.sh
@@ -153,9 +177,9 @@ If you have multiple ADB devices connected, pass the serial:
 ./launcher/deploy.sh 192.168.1.50:5555
 ```
 
-This builds `launcher/build/onyxtv-v<version>.apk`, installs and AOT-compiles it, grants `BLUETOOTH_CONNECT`, location (`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` for Wi-Fi SSID), `WRITE_SECURE_SETTINGS` (for instant direct Settings slices), and OTA install permissions, sets OnyxTV as the default Home & Assistant target, and enables `RemoteButtonService`.
+This builds `launcher/build/onyxtv-v<version>.apk` (and `onyxtv-latest.apk`), installs and AOT-compiles it, grants `BLUETOOTH_CONNECT`, location (`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` for Wi-Fi SSID), `WRITE_SECURE_SETTINGS` (for instant direct Settings slices), and OTA install permissions, sets OnyxTV as the default Home & Assistant target, and enables `RemoteButtonService`.
 
-### 2. Optional: OS debloat script
+#### 2. Optional: OS debloat script
 
 ```bash
 ./scripts/optimize.sh

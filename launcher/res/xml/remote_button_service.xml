@@ -6,4 +6,4 @@
     android:canRequestFilterKeyEvents="true"
     android:canRetrieveWindowContent="true"
     android:notificationTimeout="60"
-    android:packageNames="com.android.tv.settings" />
+    android:packageNames="com.android.tv.settings,com.google.android.apps.tv.launcherx,com.google.android.tvlauncher,com.amazon.tv.launcher,com.nvidia.leanbacklauncher" />
