@@ -7,7 +7,8 @@ A ~100 KB minimalist Android TV / Google TV launcher and a set of safe ADB deblo
 No ads, no recommendations, no background polling, no Gradle, no third-party libraries, no root.
 
 [![Release](https://img.shields.io/badge/Release-v1.0.4-111319?style=flat-square)](https://github.com/newb-tinkerer/onyxtv/releases)
-[![APK Size](https://img.shields.io/badge/APK-~100_KB-111319?style=flat-square&logo=android&logoColor=white)](launcher/build.sh)
+[![Downloader Code](https://img.shields.io/badge/Downloader_Code-4457989-111319?style=flat-square)](#option-1-install-directly-on-your-tv-no-pc-or-adb-required)
+[![APK Size](https://img.shields.io/badge/APK-~120_KB-111319?style=flat-square&logo=android&logoColor=white)](launcher/build.sh)
 [![Android TV](https://img.shields.io/badge/Android_TV-10--14-111319?style=flat-square)](launcher/AndroidManifest.xml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-111319?style=flat-square)](LICENSE)
 
@@ -141,10 +142,7 @@ Need a VPN or background utility to stay alive? Long-press its card and toggle *
 You can install and configure OnyxTV using just your TV remote:
 
 1. Open the **Google Play Store** on your TV and install **Downloader by AFTVnews** (free).
-2. Open **Downloader** and enter the latest APK URL *(or paste the short code once generated at [go.aftvnews.com](https://go.aftvnews.com))*:
-   ```text
-   https://github.com/newb-tinkerer/onyxtv/releases/latest/download/onyxtv-latest.apk
-   ```
+2. Open **Downloader**, enter the code **`4457989`**, and press **Go** *(automatically downloads the [latest release APK](https://github.com/newb-tinkerer/onyxtv/releases/latest/download/onyxtv-latest.apk))*.
 3. When prompted, allow **Install unknown apps** for Downloader and tap **Install**.
 4. Open **OnyxTV** from your Apps list — the built-in **TV Setup** checklist will pop up automatically on first launch (and is always available under **OnyxTV Settings → TV Setup**):
    - **Remote & Home Service:** Opens TV Accessibility Settings → enable **OnyxTV Remote Service**. This immediately enables **Override Home Button** (so pressing Home opens OnyxTV without ADB), **Refresh Performance** (Force Stop), and **Remote Shortcuts**.
