@@ -741,7 +741,10 @@ public class RemoteButtonService extends AccessibilityService {
         title.setTextColor(0xF5FFFFFF);
         title.setLetterSpacing(-0.01f);
         title.setGravity(Gravity.CENTER);
-        center.addView(title);
+        title.setSingleLine(true);
+        center.addView(title, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
 
         if (initialStatus != null && !initialStatus.isEmpty()) {
             overlayStatusView = new TextView(this);
