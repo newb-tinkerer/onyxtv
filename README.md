@@ -2,7 +2,7 @@
 
 # OnyxTV
 
-A ~100 KB minimalist Android TV / Google TV launcher and a set of safe ADB debloat scripts.
+A ~120 KB minimalist Android TV / Google TV launcher and a set of safe ADB debloat scripts.
 
 No ads, no recommendations, no background polling, no Gradle, no third-party libraries, no root.
 
@@ -24,11 +24,11 @@ No ads, no recommendations, no background polling, no Gradle, no third-party lib
 
 My Chromecast with Google TV (HD) only has ~1.4 GB of usable RAM and 4.4 GB of storage. The stock Google TV home screen constantly reloads ads and recommendations in the background, making the whole box feel sluggish.
 
-I wanted a dead-simple dark launcher that stays out of the way, stays completely silent at idle, shows RAM and storage at a glance, and lets me force-stop background apps with one button press. Everything here is plain Java built directly with `aapt2`, `javac`, and `d8 --release`, so the whole APK comes out to around **100 KB** and runs on **under 1 MB of Java heap** with **zero idle wakeups**.
+I wanted a dead-simple dark launcher that stays out of the way, stays completely silent at idle, shows RAM and storage at a glance, and lets me force-stop background apps with one button press. Everything here is plain Java built directly with `aapt2`, `javac`, and `d8 --release`, so the whole APK comes out to around **120 KB** and runs on **under 1 MB of Java heap** with **zero idle wakeups**.
 
 There is no catch, no tracking, and no data collection of any kind. The only network request OnyxTV ever makes is checking GitHub Releases for updates. Everything is open source, safe to try, and completely reversible. It is just a free launcher built to help older or low-RAM TV devices feel fast again.
 
-**Transparency note:** OnyxTV is vibe-coded—built iteratively with AI assistance and tested directly on my own Chromecast with Google TV. All of the source code is plain Java with zero third-party dependencies, so it is straightforward to read and audit yourself.
+**Transparency note:** OnyxTV is vibe-coded, built iteratively with AI assistance and tested directly on my own Chromecast with Google TV. All of the source code is plain Java with zero third-party dependencies, so it is straightforward to read and audit yourself.
 
 ---
 
@@ -42,7 +42,7 @@ There is no catch, no tracking, and no data collection of any kind. The only net
 
 <br/>
 
-- **RAM & Disk (`0.7/1.4G | 1.2/4.4G`):** Fixed-width tabular numerals (`tnum`) with thin color-coded usage bars. Refreshes strictly on events (resume, screen-on, package changes, and Refresh Performance)—no background timers and zero idle redraws.
+- **RAM & Disk (`0.7/1.4G | 1.4/4.4G`):** Fixed-width tabular numerals (`tnum`) with thin color-coded usage bars. Refreshes strictly on events (resume, screen-on, package changes, and Refresh Performance), with no background timers and zero idle redraws.
 - **Clock & Date:** Driven by `ACTION_TIME_TICK` with `24-hour` / `12-hour` toggle.
 - **Bluetooth (`ᛒ 1`):** Event-driven via `BroadcastReceiver`. Shows how many Bluetooth devices are currently connected and opens a quick-status dropdown with paired devices, live battery/status, one-click **Disconnect** for connected paired devices (excluding the TV remote), and a shortcut to **Settings → Remotes & Accessories**.
 - **Wi-Fi / Ethernet:** Event-driven via `NetworkCallback` with dedicated icons for Wi-Fi, wired Ethernet, and offline state. Opens a dropdown with network name, IP address, signal strength, link speed / band, and a shortcut to **Network Settings**.
@@ -85,15 +85,15 @@ There is no catch, no tracking, and no data collection of any kind. The only net
 
 On unrooted Android TV 14, third-party apps can't call `forceStopPackage()` directly. Instead, `RemoteButtonService` (an `AccessibilityService` scoped strictly to Android TV Settings and stock launchers so it never wakes up during video playback) opens each active app's App Info screen and taps **Force stop → OK** behind a fullscreen dark overlay, and can also override the TV Home button without ADB.
 
-Need a VPN or background utility to stay alive? Long-press its card and toggle **Protect from Refresh** to exclude it from both background kills and Force Stop—protected apps show a subtle `• Protected` tag in the spotlight subtitle.
+Need a VPN or background utility to stay alive? Long-press its card and toggle **Protect from Refresh** to exclude it from both background kills and Force Stop. Protected apps show a subtle `• Protected` tag in the spotlight subtitle.
 
 ---
 
-### 5. OnyxTV Settings, Remote Shortcuts, Hidden Apps & OTA Updates
+### 5. OnyxTV Settings, TV Setup, Remote Shortcuts, Hidden Apps & OTA Updates
 
 <div align="center">
   <img src="docs/screenshots/ota-update.png" alt="OnyxTV Settings & OTA Updates" width="100%" />
-  <sub><em>Clicking the sliders icon opens OnyxTV Settings over a subtle dim scrim with an active top-bar ring, Clock Format (OK or ◀ ▶), Remote Shortcuts, Hidden Apps, Refresh Performance, and inline GitHub Releases OTA updates.</em></sub>
+  <sub><em>Clicking the sliders icon opens OnyxTV Settings over a subtle dim scrim with an active top-bar ring, Clock Format (OK or ◀ ▶), Override Home Button, TV Setup, Remote Shortcuts, Hidden Apps, Refresh Performance, and inline GitHub Releases OTA updates.</em></sub>
 </div>
 
 `OtaUpdater` checks the GitHub Releases API in the background using `If-None-Match` ETag caching (and automatically retries once network comes online after boot). When a newer release is out, the settings icon lights up with a blue dot and ring, and clicking **Update Now** streams the APK straight into Android's `PackageInstaller` without needing ADB.
@@ -104,31 +104,31 @@ Need a VPN or background utility to stay alive? Long-press its card and toggle *
   <tr>
     <td width="50%" align="center">
       <img src="docs/screenshots/remote-shortcuts.png" alt="Remote Shortcuts Manager" width="100%" /><br/>
-      <sub><b>Remote Shortcuts</b> — Remap any hardware button (including Assistant) to any app or Refresh Performance. Use ◀ ▶ / OK to change, hold OK to remove.</sub>
+      <sub><b>Remote Shortcuts</b>: Remap any hardware button (including Assistant) to any app or Refresh Performance. Use ◀ ▶ / OK to change, hold OK to remove.</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/hidden-apps.png" alt="Hidden Apps Manager" width="100%" /><br/>
-      <sub><b>Hidden Apps</b> — Hide unwanted apps from the dock and restore them individually or all at once anytime.</sub>
+      <sub><b>Hidden Apps</b>: Hide unwanted apps from the dock and restore them individually or all at once anytime.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <img src="docs/screenshots/top-controls.png" alt="Long-Press App Menu" width="100%" /><br/>
-      <sub><b>Long-Press App Menu</b> — Open, Rearrange, Force Stop, Protect from Refresh, Hide, Uninstall (coral highlight), and App Info.</sub>
+      <sub><b>Long-Press App Menu</b>: Open, Rearrange, Force Stop, Protect from Refresh, Hide, Uninstall (coral highlight), and App Info.</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/refresh-overlay.png" alt="Force-Stop Overlay" width="100%" /><br/>
-      <sub><b>Force-Stop Overlay</b> — Clean dark spinner overlay hiding Android TV Settings automation underneath.</sub>
+      <sub><b>Force-Stop Overlay</b>: Clean dark spinner overlay hiding Android TV Settings automation underneath.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <img src="docs/screenshots/bluetooth-focus.png" alt="Bluetooth Dropdown" width="100%" /><br/>
-      <sub><b>Bluetooth Dropdown</b> — Paired devices, live connection / battery status, and shortcut to Remotes &amp; Accessories.</sub>
+      <sub><b>Bluetooth Dropdown</b>: Paired devices, live connection / battery status, one-click Disconnect for accessories, and shortcut to Remotes & Accessories.</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/wifi-focus.png" alt="Network & Internet Dropdown" width="100%" /><br/>
-      <sub><b>Network &amp; Internet Dropdown</b> — SSID / Ethernet status, LAN IP address, signal strength, link speed, and Network Settings.</sub>
+      <sub><b>Network & Internet Dropdown</b>: SSID / Ethernet status, LAN IP address, signal strength, link speed, and Network Settings.</sub>
     </td>
   </tr>
 </table>
@@ -144,11 +144,16 @@ You can install and configure OnyxTV using just your TV remote:
 1. Open the **Google Play Store** on your TV and install **Downloader by AFTVnews** (free).
 2. Open **Downloader**, enter the code **`4457989`**, and press **Go** *(automatically downloads the [latest release APK](https://github.com/newb-tinkerer/onyxtv/releases/latest/download/onyxtv-latest.apk))*.
 3. When prompted, allow **Install unknown apps** for Downloader and tap **Install**.
-4. Open **OnyxTV** from your Apps list — the built-in **TV Setup** checklist will pop up automatically on first launch (and is always available under **OnyxTV Settings → TV Setup**):
+4. Open **OnyxTV** from your Apps list. The built-in **TV Setup** checklist will pop up automatically on first launch (and is always available under **OnyxTV Settings → TV Setup**):
    - **Remote & Home Service:** Opens TV Accessibility Settings → enable **OnyxTV Remote Service**. This immediately enables **Override Home Button** (so pressing Home opens OnyxTV without ADB), **Refresh Performance** (Force Stop), and **Remote Shortcuts**.
    - **Bluetooth Devices** *(Android 12+)*: Click **Allow** to show paired devices and battery levels in the top bar.
    - **Wi-Fi Network Name:** Click **Allow** to display your Wi-Fi SSID in the Network dropdown.
    - **App Updates (OTA):** Enable **Install unknown apps** for OnyxTV so future releases update directly inside the launcher.
+
+<div align="center">
+  <img src="docs/screenshots/tv-setup.png" alt="OnyxTV Built-In TV Setup Checklist" width="100%" />
+  <sub><em>In-app <b>TV Setup</b> checklist for enabling Accessibility, Bluetooth, Wi-Fi SSID, and OTA update permissions directly on the TV without a PC.</em></sub>
+</div>
 
 *(Want to visit the stock Google TV home screen temporarily? Toggle **OnyxTV Settings → Override Home Button → Off** anytime.)*
 
