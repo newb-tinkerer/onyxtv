@@ -6,7 +6,7 @@ A ~100 KB minimalist Android TV / Google TV launcher and a set of safe ADB deblo
 
 No ads, no recommendations, no background polling, no Gradle, no third-party libraries, no root.
 
-[![Release](https://img.shields.io/badge/Release-v1.0.1-111319?style=flat-square)](https://github.com/newb-tinkerer/onyxtv/releases)
+[![Release](https://img.shields.io/badge/Release-v1.0.3-111319?style=flat-square)](https://github.com/newb-tinkerer/onyxtv/releases)
 [![APK Size](https://img.shields.io/badge/APK-~100_KB-111319?style=flat-square&logo=android&logoColor=white)](launcher/build.sh)
 [![Android TV](https://img.shields.io/badge/Android_TV-10--14-111319?style=flat-square)](launcher/AndroidManifest.xml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-111319?style=flat-square)](LICENSE)
@@ -41,7 +41,7 @@ There is no catch, no tracking, and no data collection of any kind. The only net
 
 - **RAM & Disk (`0.7/1.4G | 1.2/4.4G`):** Fixed-width tabular numerals (`tnum`) with thin color-coded usage bars. Refreshes strictly on events (resume, screen-on, package changes, and Refresh Performance)—no background timers and zero idle redraws.
 - **Clock & Date:** Driven by `ACTION_TIME_TICK` with `24-hour` / `12-hour` toggle.
-- **Bluetooth (`ᛒ 1`):** Event-driven via `BroadcastReceiver`. Shows how many Bluetooth devices are currently connected and opens a quick-status dropdown with paired devices, live battery/status, and a shortcut to **Remotes & Accessories**.
+- **Bluetooth (`ᛒ 1`):** Event-driven via `BroadcastReceiver`. Shows how many Bluetooth devices are currently connected and opens a quick-status dropdown with paired devices, live battery/status, one-click **Disconnect** for connected paired devices (excluding the TV remote), and a shortcut to **Settings → Remotes & Accessories**.
 - **Wi-Fi / Ethernet:** Event-driven via `NetworkCallback` with dedicated icons for Wi-Fi, wired Ethernet, and offline state. Opens a dropdown with network name, IP address, signal strength, link speed / band, and a shortcut to **Network Settings**.
 - **OnyxTV Settings (sliders icon):** Lazily inflated dropdown with **Clock Format**, **Remote Shortcuts**, **Hidden Apps**, **Refresh Performance (`↻`)**, and inline **Software Update** checks.
 - **Auto Localization:** Automatically matches Android TV's system language (`English`, `Română`, `Deutsch`, `Español`, `Français`, `Italiano`, defaulting to English), loading only the active locale in memory.
@@ -151,7 +151,7 @@ If you have multiple ADB devices connected, pass the serial:
 ./launcher/deploy.sh 192.168.1.50:5555
 ```
 
-This builds `launcher/build/onyxtv-v<version>.apk`, installs and AOT-compiles it, grants `BLUETOOTH_CONNECT`, location (`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` for Wi-Fi SSID), and OTA install permissions, sets OnyxTV as the default Home & Assistant target, and enables `RemoteButtonService`.
+This builds `launcher/build/onyxtv-v<version>.apk`, installs and AOT-compiles it, grants `BLUETOOTH_CONNECT`, location (`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` for Wi-Fi SSID), `WRITE_SECURE_SETTINGS` (for instant direct Settings slices), and OTA install permissions, sets OnyxTV as the default Home & Assistant target, and enables `RemoteButtonService`.
 
 ### 2. Optional: OS debloat script
 
@@ -174,7 +174,19 @@ I kept the OS script strictly to changes that won't soft-brick an Android TV 14 
 - Checks that OnyxTV is actually installed before touching the stock launcher.
 - Uses `pm disable-user --user 0` instead of uninstalling packages, so `rollback.sh` can re-enable everything cleanly.
 - Leaves Play Services, TV Settings, Bluetooth, remote services, Android 14 system providers, and Google Cast (`mediashell`) alone.
-- Turns on `cached_apps_freezer`, sets `max_cached_processes=4`, speeds up window/transition animations (`0.25x` / `0.5x`), disables the ambient screensaver, AOT-compiles OnyxTV, and trims caches.
+- Turns on `cached_apps_freezer`, sets `max_cached_processes=4`, tunes window/transition/animator scales to smooth values (`0.75x` / `0.75x` / `1.0x`), disables the ambient screensaver, AOT-compiles OnyxTV, and trims caches.
+
+### Recommended OS animation scales
+
+Very low OS animation scales (such as `0.25x` / `0.5x`) compress 60 Hz transitions down to a few frames and can make Android TV feel choppy or snappy rather than smooth. For fluid OS-wide transitions alongside OnyxTV, the recommended scales (applied automatically by `optimize.sh`) are:
+
+```bash
+adb shell settings put global window_animation_scale 0.75
+adb shell settings put global transition_animation_scale 0.75
+adb shell settings put global animator_duration_scale 1.0
+```
+
+*(If you ran an older version of `optimize.sh` and updated OnyxTV via OTA, re-run `./scripts/optimize.sh` or the three commands above to switch from `0.25x / 0.5x` to the smoother defaults.)*
 
 ---
 
